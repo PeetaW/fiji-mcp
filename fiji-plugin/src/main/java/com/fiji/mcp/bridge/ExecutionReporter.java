@@ -82,51 +82,54 @@ public class ExecutionReporter {
     public JsonObject runReported(String type, Integer softTimeoutSeconds,
                                   int hardTimeoutSeconds, Callable<Object> body,
                                   Runnable cancelHook) {
-        String existing = currentId;
-        if (existing != null && active.containsKey(existing)) {
-            return buildExecutionInProgress(existing);
-        }
-
-        long startMillis = System.currentTimeMillis();
-        String stdoutBefore = logSnapshot.get();
-        int resultsRowsBefore = resultsRowCount.getAsInt();
-        String execId = "exec-" + counter.incrementAndGet();
-        // Worker stashes its captured stderr here in the finally block; the
-        // caller thread reads it when building the completed envelope. We can't
-        // safely peek at the worker's ThreadLocal from another thread, so the
-        // running envelope reports stderr="" until the worker actually finishes.
-        AtomicReference<String> capturedStderr = new AtomicReference<>("");
-
-        Callable<Object> wrapped = () -> {
-            SourceTracker.setMcpActive(true);
-            if (stderrTee != null) stderrTee.beginCapture();
-            try {
-                return body.call();
-            } finally {
-                SourceTracker.setMcpActive(false);
-                if (stderrTee != null) capturedStderr.set(stderrTee.endCapture());
+        final Slot slot;
+        synchronized (this) {
+            String existing = currentId;
+            if (existing != null && active.containsKey(existing)) {
+                return buildExecutionInProgress(existing);
             }
-        };
 
-        // Acquire lock so the user sees the "busy" signal as soon as possible.
-        // Failure is logged but never aborts the execution.
-        try {
-            lockAcquire.run();
-        } catch (Throwable t) {
-            System.err.println("[fiji-mcp] lock acquire failed: " + t);
+            long startMillis = System.currentTimeMillis();
+            String stdoutBefore = logSnapshot.get();
+            int resultsRowsBefore = resultsRowCount.getAsInt();
+            String execId = "exec-" + counter.incrementAndGet();
+            // Worker stashes its captured stderr here in the finally block; the
+            // caller thread reads it when building the completed envelope. We can't
+            // safely peek at the worker's ThreadLocal from another thread, so the
+            // running envelope reports stderr="" until the worker actually finishes.
+            AtomicReference<String> capturedStderr = new AtomicReference<>("");
+
+            Callable<Object> wrapped = () -> {
+                SourceTracker.setMcpActive(true);
+                if (stderrTee != null) stderrTee.beginCapture();
+                try {
+                    return body.call();
+                } finally {
+                    SourceTracker.setMcpActive(false);
+                    if (stderrTee != null) capturedStderr.set(stderrTee.endCapture());
+                }
+            };
+
+            // Acquire lock so the user sees the "busy" signal as soon as possible.
+            // Failure is logged but never aborts the execution.
+            try {
+                lockAcquire.run();
+            } catch (Throwable t) {
+                System.err.println("[fiji-mcp] lock acquire failed: " + t);
+            }
+
+            DialogWatchdog watchdog = watchdogFactory != null ? watchdogFactory.get() : null;
+            Future<Object> future = worker.submit(wrapped);
+            slot = new Slot(execId, type, future, startMillis, stdoutBefore,
+                                 hardTimeoutSeconds, cancelHook, capturedStderr, watchdog,
+                                 resultsRowsBefore);
+            slot.hardCancel = scheduler.schedule(
+                    () -> internalCancel(slot, CancelReason.HARD_TIMEOUT),
+                    hardTimeoutSeconds, TimeUnit.SECONDS);
+            active.put(execId, slot);
+            currentId = execId;
+            if (watchdog != null) watchdog.start();
         }
-
-        DialogWatchdog watchdog = watchdogFactory != null ? watchdogFactory.get() : null;
-        Future<Object> future = worker.submit(wrapped);
-        Slot slot = new Slot(execId, type, future, startMillis, stdoutBefore,
-                             hardTimeoutSeconds, cancelHook, capturedStderr, watchdog,
-                             resultsRowsBefore);
-        slot.hardCancel = scheduler.schedule(
-                () -> internalCancel(slot, CancelReason.HARD_TIMEOUT),
-                hardTimeoutSeconds, TimeUnit.SECONDS);
-        active.put(execId, slot);
-        currentId = execId;
-        if (watchdog != null) watchdog.start();
 
         return awaitOrRunning(slot, softTimeoutSeconds);
     }
@@ -216,7 +219,8 @@ public class ExecutionReporter {
         }
     }
 
-    private void reap(Slot slot) {
+    private synchronized void reap(Slot slot) {
+        if (active.get(slot.id) != slot) return;
         if (slot.hardCancel != null) {
             slot.hardCancel.cancel(false);
         }
@@ -436,3 +440,4 @@ public class ExecutionReporter {
         }
     }
 }
+

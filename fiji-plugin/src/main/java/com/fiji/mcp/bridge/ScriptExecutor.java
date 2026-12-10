@@ -27,10 +27,12 @@ public class ScriptExecutor {
 
     private static final int DEFAULT_HARD_TIMEOUT_SECONDS = 600;
 
+    private final ResearchSession session;
     private final ScriptService scriptService;
     private final ExecutionReporter reporter;
 
-    public ScriptExecutor(ScriptService scriptService, ExecutionReporter reporter) {
+    public ScriptExecutor(ScriptService scriptService, ExecutionReporter reporter, ResearchSession session) {
+        this.session = session;
         this.scriptService = scriptService;
         this.reporter = reporter;
     }
@@ -216,12 +218,13 @@ public class ScriptExecutor {
     private Object executeScijavaScript(String language, String code,
                                         AtomicReference<Future<?>> innerRef) throws Exception {
         String ext = extensionFor(language);
-        Path tempScript = Files.createTempFile("fiji_mcp_", "." + ext);
+        Path tempScript = session.temporaryOutput("fiji_mcp_script_", "." + ext);
         try {
             Files.write(tempScript, code.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             Future<org.scijava.script.ScriptModule> future =
                     scriptService.run(tempScript.toFile(), false, (Map<String, Object>) null);
             innerRef.set(future);
+            if (Thread.currentThread().isInterrupted()) future.cancel(true);
             // Generous internal timeout — the outer hard timeout in ExecutionReporter
             // is the user-facing one. This is just a backstop against truly stuck
             // script engines that ignore interrupts.
@@ -285,3 +288,4 @@ public class ScriptExecutor {
         return language;
     }
 }
+

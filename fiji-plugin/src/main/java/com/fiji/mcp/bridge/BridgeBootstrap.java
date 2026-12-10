@@ -26,8 +26,13 @@ public class BridgeBootstrap {
             return null;
         }
 
-        int port = Integer.parseInt(
-                System.getenv().getOrDefault("FIJI_MCP_PORT", "8765"));
+        final ResearchSession session;
+        try {
+            session = ResearchSession.fromEnvironment();
+        } catch (java.io.IOException | IllegalArgumentException e) {
+            IJ.log("[fiji-mcp] Dedicated launcher settings are missing or invalid. Bridge startup skipped.");
+            return null;
+        }
 
         StderrTeeStream stderrTee = new StderrTeeStream(System.err);
         System.setErr(stderrTee);
@@ -62,18 +67,17 @@ public class BridgeBootstrap {
                 startRow -> ImageService.snapshotResultsTable(20, 8, startRow));
 
         lock.setCancelHook(() -> reporter.kill(null));
-        ScriptExecutor executor = new ScriptExecutor(scriptService, reporter);
-        ImageService imageService = new ImageService();
+        ScriptExecutor executor = new ScriptExecutor(scriptService, reporter, session);
+        ImageService imageService = new ImageService(session);
         imageService.setEventEmitter(emitter);
         RequestHandler handler = new RequestHandler(
                 executor, imageService, emitter, reporter);
 
-        server = new BridgeWebSocketServer(port, handler);
+        server = new BridgeWebSocketServer(session, handler);
         emitter.setEventSink(server::broadcastEvent);
         emitter.registerListeners(eventService);
 
         server.start();
-        IJ.log("[fiji-mcp] Bridge started on port " + port);
         return server;
     }
 
@@ -82,3 +86,5 @@ public class BridgeBootstrap {
         return server != null;
     }
 }
+
+

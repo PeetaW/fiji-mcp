@@ -21,13 +21,19 @@ public class RequestHandler {
         this.reporter = reporter;
     }
 
-    public JsonObject handle(String action, JsonObject params) {
+    public JsonObject handle(String action, JsonObject params) throws java.io.IOException {
         switch (action) {
             case "run_ij_macro":          return scriptExecutor.runMacro(params);
             case "run_script":            return scriptExecutor.runScript(params);
             case "run_command":           return scriptExecutor.runCommand(params);
             case "list_commands":         return scriptExecutor.listCommands(params);
             case "list_plugin_packages":  return scriptExecutor.listPluginPackages();
+            case "open_image":            return imageService.openImage(params);
+            case "open_image_pair":       return imageService.openImagePair(params);
+            case "set_roi":               return imageService.setRoi(params);
+            case "get_roi":               return imageService.getRoi(params);
+            case "set_overlay":           return imageService.setOverlay(params);
+            case "get_overlay":           return imageService.getOverlay(params);
             case "list_images":           return imageService.listImages();
             case "get_image_info":        return imageService.getImageInfo(params);
             case "save_image":            return imageService.saveImage(params);
@@ -56,10 +62,14 @@ public class RequestHandler {
     private JsonObject buildStatus() {
         JsonObject result = new JsonObject();
         result.addProperty("connected", true);
+        result.addProperty("protocol_version", ResearchSession.PROTOCOL_VERSION);
         result.addProperty("fiji_version", ij.IJ.getVersion());
+        result.addProperty("java_version", System.getProperty("java.version"));
         result.add("enabled_categories", eventEmitter.getEnabledCategoriesJson());
         result.addProperty("uptime_s",
                 (System.currentTimeMillis() - startTime) / 1000);
         return result;
     }
 }
+
+

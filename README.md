@@ -1,217 +1,135 @@
+# Fiji Research MCP
 
+讓支援本機 stdio 的 MCP 用戶端在 Windows 啟動專用 Fiji，檢視與量測影像、編修 ROI、執行受信任腳本，並將確認過的方法用於多張影像。第一個內建分析方法是 **Western blot 配對定量**。你也能建立新的 ImageJ 巨集方法，保留版本，逐批重跑。
 
+本專案衍生自 [SteffenPL/fiji-mcp](https://github.com/SteffenPL/fiji-mcp)，沿用 [MIT 授權](LICENSE)。本分支已更換啟動方式、連線驗證、檔案介面及分析流程。舊的固定連接埠、手動 Start Bridge 與 `--save-trace` 設定不適用。
 
-# fiji-mcp
+## 在 Windows 安裝
 
-https://github.com/user-attachments/assets/2933af17-6cb6-4a4c-a7e8-6c1391c49db7
+使用一般 Windows 帳號與現有 Miniconda。每台電腦各裝一份。預設需要 D 槽、可互動的桌面，以及安裝期間可連到 conda-forge、PyPI、Fiji 下載站。可指定現有 Fiji 來源以省去 Fiji 下載。無須 Git、Docker、VM、額外帳號或全域安裝 Java、Python、Maven。
 
-> **Prior art & related projects** — several other projects bridge bioimage tools with LLMs via MCP.
-> This project was developed independently but shares the same problem space:
->
-> - [fiji/fiji-llm project](https://github.com/fiji/fiji-llm) - Chat with AI assistants directly in Fiji to get help with image analysis, scripting, macros, and general questions.
-> - [fiji_mcp](https://github.com/NicoKiaru/fiji_mcp) (NicoKiaru) — Fiji MCP via PyImageJ (in-process, Groovy)
-> - [fiji-mcp-bridge](https://github.com/kusumotok/fiji-mcp-bridge) (kusumotok) — Fiji MCP via TCP sockets, curated tool wrappers
-> - [napari-mcp](https://github.com/royerlab/napari-mcp) (royerlab) — napari MCP server, PyPI published
-> - [bioimage-mcp](https://github.com/cqian89/bioimage-mcp) (cqian89) — artifact-based I/O, isolated conda envs
-> - [bioimage-mcp-server](https://github.com/Ichoran/bioimage-mcp-server) (Ichoran) — Java MCP for Bio-Formats
-> - [BioImage-Agent](https://github.com/llnl/bioimage-agent) (LLNL) — napari plugin over MCP via sockets
-> - [cellpose_mcp](https://github.com/surajinacademia/cellpose_mcp) — Cellpose segmentation MCP
+1. [下載 main 原始碼 ZIP](https://github.com/PeetaW/fiji-mcp/archive/refs/heads/main.zip)，完整解壓至短路徑，例如 `D:\Tools\fiji-mcp-main`。勿把原始碼解壓到下方資料或環境目錄。
+2. 雙擊 `Install-FijiMCP.cmd`。要讓本機 Codex 載入工具就選 **Y**。此入口使用隨附的研究版 JAR，先驗證 SHA-256。安裝時會開啟測試用 Fiji，請等它自行結束。
+3. 確認看到 `PASS: stdio acceptance`、工具清單測試和成功註冊或既有設定相同的訊息。重新啟動支援本機 MCP 的 Codex 並新開對話。若選 **N**，可用安裝產生的 `codex-fiji-mcp.toml` 自行設定。一般雲端對話不會自動連上本機。
+4. 第一次只要求「使用 fiji-research 呼叫 fiji_status 和 list_methods，列出版本和可用方法」。應看到 `protocol_version = research-1` 與 `western-blot`。需要影像時再把選定的檔案放入 `input`。
 
-An MCP server that gives LLM agents (Claude Code, Claude Desktop, Cursor, etc.) a live scripting interface into a running [Fiji](https://fiji.sc/) instance via WebSocket.
+### 目錄與選項
 
-```
-LLM Agent  --(MCP/stdio)-->  Python MCP Server  --(WebSocket)-->  Fiji + Java Plugin
-```
+| 項目 | 預設路徑或用途 |
+| --- | --- |
+| 安裝資料 | `D:\Fiji-MCP`，含安裝紀錄、設定片段和下載快取 |
+| 專用環境 | `D:\miniconda env\fiji_mcp_env`，指定 Python 3.12、OpenJDK 21、Maven 3.9 |
+| 專用 Fiji | 環境內的 `opt\Fiji.app`，安裝器只更新此副本中的橋接外掛 |
+| 匯入 | `D:\Fiji-MCP\input`，以相對路徑指定檔案 |
+| 研究紀錄 | `D:\Fiji-MCP\output`，保留方法、輸入快照、分析資料與執行紀錄 |
+| 暫存 | `D:\Fiji-MCP\.session-scratch` 內每個工作階段各有資料夾，正常結束時清除 |
 
-## What it does
+若 Miniconda 不在 `%USERPROFILE%\miniconda3`，請指定 `-CondaExe`。在解壓目錄的 PowerShell 執行以下命令，先檢視計畫或改用可信任的現有 Fiji 作為複製來源。
 
-- **Run macros and scripts** in Fiji from your LLM conversation (`run_ij_macro`, `run_script`, `run_command`)
-- **Inspect images** — list open images, get metadata, save to disk
-- **Visual feedback via thumbnails** — `get_thumbnail` returns a display-ready PNG with the current LUT and overlays baked in, so the LLM can *see* what it's working with
-- **Observe user actions** — the plugin captures what the biologist does in Fiji's GUI (commands, image opens/closes, ROI edits) and streams it to the LLM via an event log
-- **Export workflows** — convert a recorded action sequence to a runnable ImageJ macro
-- **Search commands** — find Fiji menu commands by name
-
-### Thumbnails and visual models
-
-This project is designed for use with **vision-capable LLMs** (Claude, GPT-4o, Gemini, etc.). The `get_thumbnail` tool is the primary way the agent sees image data — it returns a scaled PNG with the current LUT, brightness/contrast, and overlays already applied, exactly as the image appears in Fiji.
-
-Agents should call `get_thumbnail` liberally: after opening an image, after each processing step, and before reporting results. This gives the model visual ground truth to catch mistakes (wrong channel, bad threshold, off-target ROI) that text-only metadata would miss. The thumbnail is file-path-based — no base64 in the protocol — so it works efficiently even for large images.
-
-### Available tools
-
-| Tool | Description |
-|---|---|
-| `run_ij_macro` | Execute ImageJ macro code |
-| `run_script` | Execute a script in any supported language (Python, Groovy, JS, ...) |
-| `run_command` | Run a Fiji menu command by name |
-| `list_images` | List all open images |
-| `get_image_info` | Get image metadata (dimensions, type, path) |
-| `get_thumbnail` | Get a display-ready PNG snapshot (LUT + overlays baked in) |
-| `save_image` | Save an image to disk (TIFF, PNG, JPEG) |
-| `list_commands` | Search available menu commands |
-| `get_results_table` | Export the Results Table to CSV |
-| `get_log` | Get recent Fiji log messages |
-| `status` | Connection health check |
-| `set_event_categories` | Configure which events are captured |
-| `get_recent_actions` | Read the action event log |
-| `export_actions_as_macro` | Convert recorded actions to an IJ macro |
-
-## Requirements
-
-- [Fiji](https://fiji.sc/) (any version with Java 8+)
-- Python 3.11+
-- [uv](https://docs.astral.sh/uv/) (Python package manager)
-
-## Installation
-
-### 1. Install fiji-mcp
-
-```bash
-git clone https://github.com/SteffenPL/fiji-mcp.git
-cd fiji-mcp
-uv sync
+```powershell
+.\Install-FijiMCP.cmd -Plan -RegisterCodex -SkipBuild
+.\Install-FijiMCP.cmd -RegisterCodex -SkipBuild -FijiSource 'D:\Fiji imagej\Fiji.app'
 ```
 
-### 2. Install the bridge plugin into Fiji
+另一台電腦沒有 D 槽時，可以改用下列方式。程式來源、資料、環境與 Miniconda base 必須分開。
 
-```bash
-# Auto-discovers Fiji in standard locations:
-uv run fiji-mcp install
-
-# Or specify your Fiji path explicitly:
-uv run fiji-mcp install --fiji-home /path/to/Fiji.app
+```powershell
+.\Install-FijiMCP.cmd -RegisterCodex -SkipBuild -InstallRoot "$env:LOCALAPPDATA\Fiji-Research" -CondaPrefix "$env:LOCALAPPDATA\Fiji-Research-Env" -CondaExe "$env:USERPROFILE\miniconda3\Scripts\conda.exe"
 ```
 
-This copies the bridge plugin JAR into your Fiji's `plugins/` directory, checks the bundled Java version, and **saves the Fiji path** so the MCP server can find it at runtime.
+- 明確傳入命令列參數時，加上 `-SkipBuild` 才會使用隨附 JAR。省略此參數會在專用環境用 Maven 從原始碼編譯，另需 Maven 站台連線。未指定 `-FijiSource` 時，下載 [Fiji portable no-Java](https://downloads.imagej.net/fiji/latest/) 並核對官方 SHA-256。來源目錄中既有的 Java 不會複製到新環境。
+- 雙擊安裝預設允許自訂腳本，執行仍須確認。若只使用內建流程，執行 `.\Install-FijiMCP.cmd -RegisterCodex -SkipBuild -DisableCustomScripts`。安裝驗收會在臨時測試程序中執行隨附的合成測試巨集。
+- 如已有不相關環境或不同內容的同名 Codex 項目，安裝器會停止或拒絕覆蓋。註冊使用 `CODEX_HOME` 或使用者的 `.codex`，若既有 `config.toml` 需要變更則先備份。已成功安裝後重跑會沿用專案配對和專用 Fiji，請先關閉該專案的工作階段。
+- 所有用戶端設定都應取自安裝產生的檔案。不要將機器的設定、密鑰或實驗資料推上 GitHub。
 
-### 3. Configure your MCP client
+## 操作範例
 
-Add `fiji-mcp` to your MCP client. 
-#### Claude Code
+在 `input` 放入你選定的資料。可使用子資料夾。工具不會主動列出整個磁碟或替你掃描所有實驗。
 
-Project scope (run from your project root):
+> 匯入 run01/target.tif 與 run01/control.tif，並排顯示。由左至右有 3 個泳道，黑帶亮底，第一道作 reference。請先回傳 target、內參和各自局部背景 ROI 的疊圖，等我確認，先不要送批次。
 
-```bash
-claude mcp add --scope project fiji-mcp -- \
-  uv run --directory /absolute/path/to/fiji-mcp fiji-mcp
-```
+> 第二道背景碰到雜帶，請下移 5 px。更新 ROI 後再次顯示疊圖。其他泳道維持原設定。
 
-Global scope:
+> 我已確認這次預覽的三組影像和各自 ROI。請依序執行，單筆出錯時先繼續下一筆，最後列出每張的 QC、比值、fold、輸出資料夾與 batch ID。
 
-```bash
-claude mcp add --scope user fiji-mcp -- \
-  uv run --directory /absolute/path/to/fiji-mcp fiji-mcp
-```
+可以同時匯入多張圖，各自有獨立 ID。每張圖可用不同條件。批次使用單一專用 Fiji 依序運行，以減少視窗、ROI 和結果表互相影響。執行中請保持 MCP 工作階段開啟，暫時不要手動操作該 Fiji。`cancel_batch` 在工作交界處停止後續工作。中斷時請檢視 manifest，確認輸入和方法後建立新批次。
 
-#### Codex CLI / Codex app
+## MCP 工具
 
-In the Codex app, use the `Show Terminal` button and run the same commands below.
+| 用途 | 工具 |
+| --- | --- |
+| 啟動與診斷 | `fiji_status`、`fiji_events`、`fiji_logs` |
+| 匯入與顯示 | `import_image`、`list_images`、`image_thumbnail`、`get_image_info`、`open_image_pair` |
+| ROI 與疊圖 | `set_roi`、`get_roi`、`get_roi_manager`、`set_overlay`、`get_overlay` |
+| 受信任程式碼 | `run_macro`、`run_script`、`run_command`、`wait_for_execution`、`kill_execution` |
+| 方法庫 | `list_methods`、`get_method`、`validate_method`、`create_method`、`version_method` |
+| WB 準備 | `prepare_wb`、`get_workflow_preview` |
+| 執行與重跑 | `submit_batch`、`get_batch_status`、`cancel_batch`、`rerun_workflow` |
 
-Global scope:
+### WB 方法與確認
 
-```bash
-codex mcp add fiji-mcp -- \
-  uv run --directory /absolute/path/to/fiji-mcp fiji-mcp
-```
-
-For project scope, use a local `.codex/config.toml` file as shown below.
-
-### Optional: config files
-
-#### Claude config
+1. `import_image(relative_path=...)` 逐張匯入。一般匯入支援 TIFF、PNG、JPEG、BMP、GIF。內建 WB 方法限**單頁、單通道、無號 8 或 16 位元灰階 TIFF**，使用原始像素。請保留未經調色的來源檔。
+2. 將 target 的 `image_id`、可選的 `control_image_id` 及參數交給 `prepare_wb`。自動提議時需要 `lane_count`。例如 `{"lane_count":3,"polarity":"dark","control_polarity":"dark","reference":1}`。`dark` 是螢幕顯示暗帶，`bright` 是亮帶。檢查反轉 LUT。單檔候選預設上半部為 target，下半部為內參，雙檔各自找帶。此步驟是基於灰階輪廓的候選估計。
+3. 用返回的 `preview_id` 和 `artifacts` 鍵呼叫 `get_workflow_preview`。可改用明確的 `pairs` 再次提議。每個矩形為 `[x,y,width,height]`，左上原點、像素座標。同一測量項目的所有泳道和背景須等尺寸。同檔 ROI 不得重疊。每筆資料的結構如下。
 
 ```json
 {
-  "mcpServers": {
-    "fiji-mcp": {
-      "command": "uv",
-      "args": ["run", "--directory", "/absolute/path/to/fiji-mcp", "fiji-mcp"]
-    }
-  }
+  "sample": "A",
+  "target": [20, 44, 24, 12],
+  "target_background": [20, 60, 24, 12],
+  "control": [20, 44, 24, 12],
+  "control_background": [20, 60, 24, 12]
 }
 ```
 
-Use this JSON either in a project `.mcp.json` for Claude Code, or in Claude Desktop's config file at `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows).
+   上例適用於兩個獨立檔案。單檔時請將內參移到不同區域。`reference` 可填從 1 起算的泳道序號或 sample 名稱，省略或設為 0 則不計算 fold。
 
-#### Codex project or global config
+4. 人工確認後，把每次 `prepare_wb` 返回的完整 `job` 加上 `"confirmed": true` 放入 `submit_batch(jobs=[...])`。保留原 `confirmation_token`。更改影像、樣品順序、ROI、參數或方法版本須重新準備。此雜湊用來檢查一致性，無法證明是由哪位人員核准。
+5. 用 `get_batch_status` 追蹤。只採用成功工作且 Fiji 比對通過的資料。`rerun_workflow(batch_id=...)` 讀取留存快照與版本，檢查完整性並另建輸出。之前的批次不需覆蓋。自訂程式重跑需再次確認。
 
-```toml
-[mcp_servers.fiji-mcp]
-command = "uv"
-args = ["run", "--directory", "/absolute/path/to/fiji-mcp", "fiji-mcp"]
+亮帶的淨訊號為帶區像素總和減去等面積背景總和，暗帶相反，並依反轉 LUT 校正方向。比值為 target 淨訊號除以內參淨訊號。Fold 為該道比值除以參考道比值。任一相關 ROI 出現 0、位深上限或淨值非正時，標示 QC 並省略該道比值。參考道無效則不輸出 fold。這些旗標採保守判定，無法單獨判定曝光是否在線性範圍，也不能證明抗體特異性。請先驗證曝光、負載量、樣品配對及背景合理性。
+
+### 結果與再現性
+
+- `output/workflows/batches/<batch_id>/` 包含整批 manifest 和每筆獨立目錄。保存時間、輸入檔名與 SHA-256、輸入快照、方法版本、執行環境版本、參數、ROI 與狀態。保留快照需要額外磁碟空間。
+- WB 輸出含 `results.csv`、`results.xlsx`、`western-result.json`、ImageJ ROI ZIP、疊圖、實際執行的 IJM、`fiji-results.csv` 和 `fiji-comparison.json`。以 Python 與 Fiji 分別計算淨訊號、比值和 fold，比對相對與絕對容差均為 `1e-6`。不一致會標記失敗並保留診斷。
+- `output/workflows/methods` 保存自訂方法版本。`output/history` 記錄 MCP 匯入、選定的 ROI 與疊圖操作、獲准的直接腳本和參數等。請勿在程式碼或引數中放入密碼。手動操作 Fiji 或任意外部程式不會完整錄製。正式研究請用版本化方法並保留輸入、輸出和環境紀錄。
+
+### 新增其他分析
+
+例如要分析螢光影像，先在代表性影像上驗證背景扣除、物件分割、校正尺度及品質條件，再建立新方法。`validate_method` 檢查基本欄位，不保證語法、安全性或科學正確性。`create_method` 建立第 1 版，`version_method` 需提供前一版號與變更理由。以下為可在測試影像上檢查匯入和回傳的 IJM 範例。
+
+```javascript
+open(fijiMcpTarget);
+getRawStatistics(n, meanValue, minValue, maxValue);
+close();
+return d2s(meanValue, 6);
 ```
 
-Use this block in `.codex/config.toml` for a project-only install, or in `~/.codex/config.toml` for a global install.
+方法會收到 `fijiMcpTarget`、`fijiMcpControl`、`fijiMcpOutput` 和 `fijiMcpParameters`。後者為 JSON 字串。`getArgument()` 含完整輸入、輸出和參數。批次工作指定 `method_id`、`version`、`image_id`、`parameters` 與 `confirmed`。請將新檔寫到 `fijiMcpOutput`。方法庫目前以 IJM 為主，其他腳本語言透過 `run_script` 使用，需專用 Fiji 已安裝對應引擎。
 
-To override the saved Fiji path at runtime, pass `--fiji-home`:
+## 安全與資料邊界
 
-```bash
-uv run --directory /absolute/path/to/fiji-mcp fiji-mcp --fiji-home /other/Fiji.app
+- MCP 使用 stdio。專用 JVM 只監聽 `127.0.0.1` 動態連接埠，每個工作階段重新產生 256 位元密鑰。WebSocket 要求 Bearer、核對 Host、拒絕帶 Origin 的請求、只接受一個已驗證用戶端，訊息限制 256 KiB。無須開放防火牆或手動設定固定 token。
+- 標準工具以相對路徑和本次匯入的 ID 存取影像，操作副本，輸出採新目錄。正常退出會停止專用 JVM、關閉通訊並清除縮圖、候選預覽與暫存副本。異常終止後，後續啟動只清理具有效標記、已超過 24 小時且可確認原程序已結束的舊目錄。
+- **同一 Windows 帳號執行任意腳本仍有該帳號的檔案與網路權限。** 自訂指令須設 `confirmed=true`，偵測到部分敏感操作還需 `confirm_sensitive_operations=true`。這些旗標及文字檢查只是操作提醒，無法阻止惡意程式繞過限制。只執行審閱過的程式碼，保留離線或具版本的備份。無法中止的腳本請結束專用工作階段。
+- 本機連線範圍只涵蓋 MCP 與 Fiji。若搭配雲端模型，送回用戶端的縮圖、結果、參數或紀錄可能傳至服務端。敏感資料先去識別化並依研究單位規範使用。若要求資料完全不出機，需使用符合要求的本機模型、用戶端與網路管制。
+
+## 驗收與維護
+
+`tests/acceptance_research.py` 會產生合成影像、透過真的 MCP stdio 啟動專用 Fiji，檢查驗證失敗、越界、雙圖預覽、ROI、方法版本、自訂腳本開關、兩筆 WB 工作與重跑、輸出格式、原檔與既有成果不變、連接埠關閉和清理。預期三道比值為 0.5、1、1.5，fold 為 1、2、3。另一筆故意用零訊號內參，應抑制該道比值。
+
+已在 Windows 暫存測試環境以 Fiji 2.16.0 / ImageJ 1.54p、JDK 8、Python 3.13 的 MCP 與 Python 3.12 的數值運算通過合成驗收。這是離線分開驗證的組合。新安裝的單一 Python 3.12 / OpenJDK 21 環境會在安裝當下重新跑驗收。尚未以真實研究樣本完成方法學驗證。
+
+```powershell
+# 在已安裝專用環境的電腦，於解壓的原始碼目錄執行
+$cfg = Get-Content 'D:\Fiji-MCP\install.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+$env:FIJI_HOME = $cfg.fiji_home
+$env:FIJI_MCP_JAVA_HOME = $cfg.java_home
+& $cfg.conda_exe run --no-capture-output --prefix $cfg.conda_prefix $cfg.python_exe -I -m unittest discover -s tests/unit
+& $cfg.conda_exe run --no-capture-output --prefix $cfg.conda_prefix $cfg.python_exe -I tests/acceptance_research.py
 ```
 
-## Usage
+Java 原始碼在 `fiji-plugin`，握手測試在 `BridgeHandshakeSmoke.java`。隨附 JAR 使用 Java 8 編譯本分支程式，沿用上游 JAR 已重新封裝的 Java-WebSocket 依賴。使用 Maven 重新建置會產生自己的 JAR。測試在本機執行，無需 GitHub Actions。
 
-The first tool call auto-launches Fiji if it's not already running. You can also start Fiji manually and go to `Plugins > fiji-mcp > Start Bridge`.
-
-Example conversation:
-
-> **You:** Open the sample image "blobs.gif" and apply a Gaussian blur with sigma 2
->
-> **Claude:** *(uses `run_ij_macro` with code `open("http://imagej.net/images/blobs.gif"); run("Gaussian Blur...", "sigma=2");`)*
-
-### Configuration
-
-| Setting | Default | Description |
-|---|---|---|
-| `.fiji-path` file | *(written by install)* | Saved Fiji path — set automatically by `fiji-mcp install` |
-| `--fiji-home` flag | — | Override saved path at runtime: `fiji-mcp --fiji-home /path` |
-| `FIJI_HOME` env | *(auto-discover)* | Fallback if `.fiji-path` is not set |
-| `FIJI_MCP_PORT` env | `8765` | WebSocket port (set on both Fiji and MCP server side) |
-
-## Architecture
-
-Two processes connected by WebSocket:
-
-- **fiji-mcp** (Python) — MCP server using [fastmcp](https://github.com/jlowin/fastmcp) 3.x with stdio transport. Connects to Fiji as a WebSocket client. Buffers events in a 10,000-entry ring buffer.
-- **fiji-mcp-bridge** (Java) — Fiji plugin. Runs a WebSocket server inside Fiji. Executes macros/scripts, captures user actions via ImageJ listeners, and pushes events to the MCP server.
-
-Image data is file-based only (Fiji saves to temp directory, MCP server returns file paths). No base64 encoding in the protocol.
-
-### Event capture
-
-The plugin captures user and MCP-triggered actions across 7 categories:
-
-| Category | Events | Default |
-|---|---|---|
-| `command` | command_finished, command_error | enabled |
-| `image` | image_opened, image_closed, image_updated, image_saved | enabled |
-| `roi` | roi_created, roi_moved, roi_modified, roi_completed, roi_deleted | enabled |
-| `log` | log_message | enabled |
-| `display` | display_created, display_closed, display_activated | disabled |
-| `tool` | tool_changed, color_changed | disabled |
-| `overlay` | overlay_updated | disabled |
-
-Every event is tagged with `"source": "user"` or `"source": "mcp"` so the LLM can distinguish what the biologist did from what it triggered itself.
-
-## Development
-
-```bash
-# Install dev dependencies
-uv sync --dev
-
-# Run Python tests (no Fiji required)
-uv run pytest -v
-
-# Run smoke test (requires Fiji with bridge started)
-uv run python tests/smoke_test.py
-
-# Build the Java plugin from source (requires Maven + JDK 8+)
-cd fiji-plugin && mvn package -q
-# Copy to package data:
-cp target/fiji-mcp-bridge-0.1.0.jar ../src/fiji_mcp/data/
-```
-
-## License
-
-[MIT](LICENSE)
+**故障排除**　若工具清單空白，先確認註冊訊息、用戶端支援本機 stdio 且已重新載入。若 `fiji_status` 失敗，確認在有桌面的 Windows 工作階段，專用 Fiji 的 plugins 中只有一個研究版橋接 JAR。若下載或雜湊檢查失敗，檢查網路並從可信來源重試。若 WB 結果失敗，先看工作目錄 manifest 與比對檔，勿直接引用尚未通過的 CSV。

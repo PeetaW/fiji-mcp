@@ -3,17 +3,17 @@
 
 # Saved Fiji path (written by fiji-mcp install)
 .fiji-path
-                                                                                                                                    
-__pycache__/                                                                                                                          
-*.py[cod]                                                                                                                             
-*.pyo                                                                                                                                 
-*.egg-info/                                                                                                                           
-dist/                                                                                                                                 
-build/                                                                                                                                
-.venv/                                                                                                                                
-*.egg                                                                                                                                 
-                                                                                                                                        
-# uv                                                                                                                                  
+
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+.venv/
+*.egg
+
+# uv
 .python-version
 
 # pytest
@@ -58,3 +58,22 @@ tests/evals-internal/
 docs/superpowers/
 results
 fiji-mcp-outputs
+# Private research data, receipts, authentication material and machine-local setup
+/input/
+/output/
+/history/
+/runtime/
+/_local/
+/.cache/
+/.session-scratch/
+/.codex/
+/.env*
+/.install-*
+/.install.lock
+/install.json
+/codex-fiji-mcp.toml
+*.bak
+*.log
+*.key
+*.pem
+*.tmp

@@ -2,20 +2,183 @@ package com.fiji.mcp.bridge;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import ij.IJ;
 import ij.ImagePlus;
 import ij.WindowManager;
 import ij.gui.Roi;
+import ij.gui.Overlay;
+import ij.gui.ImageWindow;
 import ij.io.FileSaver;
 import ij.measure.ResultsTable;
 import ij.plugin.frame.RoiManager;
 
 import java.awt.Rectangle;
-import java.io.File;
+import java.awt.EventQueue;
+import java.awt.GraphicsEnvironment;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public class ImageService {
 
+    private final ResearchSession session;
     private EventEmitter eventEmitter;
+
+    public ImageService(ResearchSession session) {
+        this.session = session;
+    }
+
+    public JsonObject openImage(JsonObject params) throws IOException {
+        Path path = session.existingFile(params.get("path").getAsString());
+        ImagePlus image = IJ.openImage(path.toString());
+        if (image == null) throw new IOException("Fiji could not open the workspace image");
+        return onGui(() -> {
+            image.show();
+            return imageRegistration(image);
+        });
+    }
+
+    public JsonObject openImagePair(JsonObject params) {
+        return onGui(() -> {
+            ImagePlus first = imageById(params.get("first_id").getAsInt());
+            ImagePlus second = imageById(params.get("second_id").getAsInt());
+            if (first == second) throw new IllegalArgumentException("Choose two distinct images");
+            ImageWindow left = first.getWindow();
+            ImageWindow right = second.getWindow();
+            Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+            int half = screen.width / 2;
+            left.setBounds(screen.x, screen.y, half, Math.min(screen.height, left.getHeight()));
+            right.setBounds(screen.x + half, screen.y, screen.width - half, Math.min(screen.height, right.getHeight()));
+            right.toFront();
+            left.toFront();
+            JsonObject result = new JsonObject();
+            result.add("first", imageRegistration(first));
+            result.add("second", imageRegistration(second));
+            return result;
+        });
+    }
+
+    public JsonObject setRoi(JsonObject params) {
+        return onGui(() -> {
+            ImagePlus image = findImageOrThrow(params);
+            image.setRoi(rectangle(params, image));
+            return currentRoi(image);
+        });
+    }
+
+    public JsonObject getRoi(JsonObject params) {
+        return onGui(() -> currentRoi(findImageOrThrow(params)));
+    }
+
+    public JsonObject setOverlay(JsonObject params) {
+        return onGui(() -> {
+            ImagePlus image = findImageOrThrow(params);
+            JsonArray rois = params.getAsJsonArray("rois");
+            if (rois.size() > 500) throw new IllegalArgumentException("An overlay may contain at most 500 ROIs");
+            Overlay overlay = new Overlay();
+            for (JsonElement entry : rois) overlay.add(rectangle(entry.getAsJsonObject(), image));
+            image.setOverlay(overlay);
+            return overlayDetails(overlay);
+        });
+    }
+
+    public JsonObject getOverlay(JsonObject params) {
+        return onGui(() -> overlayDetails(findImageOrThrow(params).getOverlay()));
+    }
+
+    private JsonObject overlayDetails(Overlay overlay) {
+        JsonArray entries = new JsonArray();
+        if (overlay != null) {
+            for (int i = 0; i < overlay.size(); i++) {
+                JsonObject details = roiDetails(overlay.get(i));
+                details.addProperty("index", i);
+                entries.add(details);
+            }
+        }
+        JsonObject result = new JsonObject();
+        result.addProperty("count", entries.size());
+        result.add("rois", entries);
+        return result;
+    }
+
+    private JsonObject currentRoi(ImagePlus image) {
+        JsonObject result = new JsonObject();
+        result.addProperty("id", image.getID());
+        Roi roi = image.getRoi();
+        result.add("roi", roi == null ? JsonNull.INSTANCE : roiDetails(roi));
+        return result;
+    }
+
+    private JsonObject roiDetails(Roi roi) {
+        JsonObject result = new JsonObject();
+        result.addProperty("type", roiTypeName(roi.getType()));
+        result.addProperty("name", roi.getName());
+        Rectangle rectangle = roi.getBounds();
+        JsonObject bounds = new JsonObject();
+        bounds.addProperty("x", rectangle.x);
+        bounds.addProperty("y", rectangle.y);
+        bounds.addProperty("width", rectangle.width);
+        bounds.addProperty("height", rectangle.height);
+        result.add("bounds", bounds);
+        return result;
+    }
+
+    private static Roi rectangle(JsonObject params, ImagePlus image) {
+        int x = params.get("x").getAsInt();
+        int y = params.get("y").getAsInt();
+        int width = params.get("width").getAsInt();
+        int height = params.get("height").getAsInt();
+        if (x < 0 || y < 0 || width <= 0 || height <= 0
+                || width > image.getWidth() - x || height > image.getHeight() - y) {
+            throw new IllegalArgumentException("ROI must fit inside the image");
+        }
+        Roi roi = new Roi(x, y, width, height);
+        if (params.has("name")) roi.setName(params.get("name").getAsString());
+        return roi;
+    }
+
+    private static ImagePlus imageById(int id) {
+        ImagePlus image = WindowManager.getImage(id);
+        if (image == null || image.getWindow() == null) throw new IllegalArgumentException("Image window not found: " + id);
+        return image;
+    }
+
+    private static JsonObject imageRegistration(ImagePlus image) {
+        JsonObject result = new JsonObject();
+        result.addProperty("id", image.getID());
+        result.addProperty("title", image.getTitle());
+        result.addProperty("width", image.getWidth());
+        result.addProperty("height", image.getHeight());
+        return result;
+    }
+
+    private static JsonObject onGui(Callable<JsonObject> operation) {
+        FutureTask<JsonObject> task = new FutureTask<>(operation);
+        if (EventQueue.isDispatchThread()) task.run();
+        else EventQueue.invokeLater(task);
+        try {
+            return task.get(20, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            task.cancel(false);
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Fiji GUI operation interrupted", e);
+        } catch (TimeoutException e) {
+            task.cancel(false);
+            throw new IllegalStateException("Fiji GUI operation timed out", e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            throw new IllegalStateException("Fiji GUI operation failed", cause);
+        }
+    }
 
     public void setEventEmitter(EventEmitter emitter) {
         this.eventEmitter = emitter;
@@ -49,6 +212,7 @@ public class ImageService {
     public JsonObject getImageInfo(JsonObject params) {
         ImagePlus imp = findImageOrThrow(params);
         JsonObject result = new JsonObject();
+        result.addProperty("id", imp.getID());
         result.addProperty("title", imp.getTitle());
         result.addProperty("width", imp.getWidth());
         result.addProperty("height", imp.getHeight());
@@ -66,62 +230,55 @@ public class ImageService {
         return result;
     }
 
-    public JsonObject saveImage(JsonObject params) {
-        String title = params.get("title").getAsString();
+    public JsonObject saveImage(JsonObject params) throws IOException {
+        ImagePlus imp = findImageOrThrow(params);
         String format = params.has("format")
-                ? params.get("format").getAsString() : "tiff";
-        ImagePlus imp = WindowManager.getImage(title);
-        if (imp == null) {
-            throw new RuntimeException("Image not found: " + title);
+                ? params.get("format").getAsString().toLowerCase(Locale.ROOT) : "tiff";
+        String extension;
+        switch (format) {
+            case "png": extension = ".png"; break;
+            case "jpg": case "jpeg": extension = ".jpg"; break;
+            case "tif": case "tiff": extension = ".tif"; break;
+            default: throw new IllegalArgumentException("Unsupported image format: " + format);
         }
-
-        String path;
-        if (params.has("path")) {
-            path = params.get("path").getAsString();
-        } else {
-            String fmt = format.toLowerCase();
-            String ext;
-            if ("png".equals(fmt)) {
-                ext = ".png";
-            } else if ("jpg".equals(fmt) || "jpeg".equals(fmt)) {
-                ext = ".jpg";
-            } else {
-                ext = ".tif";
+        Path output = outputPath(params, "fiji_mcp_", extension);
+        String path = output.toString();
+        boolean ok = false;
+        try {
+            FileSaver saver = new FileSaver(imp);
+            switch (extension) {
+                case ".png": ok = saver.saveAsPng(path); break;
+                case ".jpg": ok = saver.saveAsJpeg(path); break;
+                default: ok = saver.saveAsTiff(path); break;
             }
-            path = System.getProperty("java.io.tmpdir") + File.separator
-                    + "fiji_mcp_" + System.currentTimeMillis() + ext;
+            if (!ok) throw new IOException("Failed to save image");
+        } finally {
+            if (!ok) Files.deleteIfExists(output);
         }
-
-        FileSaver saver = new FileSaver(imp);
-        String fmtLower = format.toLowerCase();
-        boolean ok;
-        if ("png".equals(fmtLower)) {
-            ok = saver.saveAsPng(path);
-        } else if ("jpg".equals(fmtLower) || "jpeg".equals(fmtLower)) {
-            ok = saver.saveAsJpeg(path);
-        } else {
-            ok = saver.saveAsTiff(path);
-        }
-        if (!ok) {
-            throw new RuntimeException("Failed to save image");
-        }
-
-        // Notify event emitter for image_saved event
-        if (eventEmitter != null) {
-            eventEmitter.notifyImageSaved(title, path);
-        }
-
+        if (eventEmitter != null) eventEmitter.notifyImageSaved(imp.getTitle(), path);
         JsonObject result = new JsonObject();
         result.addProperty("path", path);
         result.addProperty("format", format);
         return result;
     }
 
-    public JsonObject getThumbnail(JsonObject params) {
+    private Path outputPath(JsonObject params, String prefix, String extension) throws IOException {
+        if (!params.has("path")) return session.temporaryOutput(prefix, extension);
+        String path = params.get("path").getAsString();
+        String lower = path.toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(extension)
+                && !(".jpg".equals(extension) && lower.endsWith(".jpeg"))
+                && !(".tif".equals(extension) && lower.endsWith(".tiff"))) {
+            throw new IOException("Output path extension must match the selected format");
+        }
+        return session.reserveOutput(path);
+    }
+    public JsonObject getThumbnail(JsonObject params) throws IOException {
         ImagePlus imp = findImageOrThrow(params);
 
         int maxSize = params.has("max_size")
                 ? params.get("max_size").getAsInt() : 800;
+        if (maxSize < 1 || maxSize > 2048) throw new IllegalArgumentException("max_size must be 1 to 2048");
         boolean applyLut = !params.has("apply_lut")
                 || params.get("apply_lut").getAsBoolean();
 
@@ -137,14 +294,20 @@ public class ImageService {
         int w = snapshot.getWidth(), h = snapshot.getHeight();
         if (w > maxSize || h > maxSize) {
             double scale = (double) maxSize / Math.max(w, h);
-            int nw = (int) (w * scale), nh = (int) (h * scale);
+            int nw = Math.max(1, (int) (w * scale)), nh = Math.max(1, (int) (h * scale));
             snapshot.setProcessor(
                     snapshot.getProcessor().resize(nw, nh, true));
         }
 
-        String path = System.getProperty("java.io.tmpdir") + File.separator
-                + "fiji_mcp_thumb_" + System.currentTimeMillis() + ".png";
-        new FileSaver(snapshot).saveAsPng(path);
+        Path output = session.temporaryOutput("fiji_mcp_thumb_", ".png");
+        String path = output.toString();
+        boolean ok = false;
+        try {
+            ok = new FileSaver(snapshot).saveAsPng(path);
+            if (!ok) throw new IOException("Failed to save thumbnail");
+        } finally {
+            if (!ok) Files.deleteIfExists(output);
+        }
 
         JsonObject result = new JsonObject();
         result.addProperty("path", path);
@@ -154,7 +317,7 @@ public class ImageService {
         return result;
     }
 
-    public JsonObject getResultsTable(JsonObject params) {
+    public JsonObject getResultsTable(JsonObject params) throws IOException {
         ResultsTable rt = ResultsTable.getResultsTable();
         if (rt == null || rt.size() == 0) {
             JsonObject result = new JsonObject();
@@ -163,18 +326,14 @@ public class ImageService {
             return result;
         }
 
-        String path;
-        if (params.has("path")) {
-            path = params.get("path").getAsString();
-        } else {
-            path = System.getProperty("java.io.tmpdir") + File.separator
-                    + "fiji_results_" + System.currentTimeMillis() + ".csv";
-        }
-
+        Path output = outputPath(params, "fiji_results_", ".csv");
+        String path = output.toString();
+        boolean ok = false;
         try {
-            rt.save(path);
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to save results: " + e.getMessage(), e);
+            rt.saveAs(path);
+            ok = true;
+        } finally {
+            if (!ok) Files.deleteIfExists(output);
         }
 
         JsonObject result = new JsonObject();
@@ -198,7 +357,7 @@ public class ImageService {
         for (int i = 0; i < rois.length; i++) {
             JsonObject entry = new JsonObject();
             entry.addProperty("index", i);
-            entry.addProperty("name", rm.getName(Integer.toString(i)));
+            entry.addProperty("name", rm.getName(i));
             entry.addProperty("type", roiTypeName(rois[i].getType()));
             Rectangle bounds = rois[i].getBounds();
             JsonObject b = new JsonObject();
@@ -283,6 +442,7 @@ public class ImageService {
 
     public JsonObject getLog(JsonObject params) {
         int count = params.has("count") ? params.get("count").getAsInt() : 50;
+        count = Math.max(0, Math.min(count, 500));
         String logText = IJ.getLog();
 
         JsonArray lines = new JsonArray();
@@ -369,3 +529,5 @@ public class ImageService {
         }
     }
 }
+
+
