@@ -205,7 +205,11 @@ $privateExe = Join-Path $InstallRoot '.cache\downloads\micromamba.exe'
 if ($hasRecord) {
     $old = [IO.File]::ReadAllText($recordPath) | ConvertFrom-Json
     if (!$EnableCustomScripts -and !$DisableCustomScripts) { $EnableCustomScripts = [bool]$old.allow_custom_scripts }
-    if (!$CondaExe -and !$PrivateManager -and $old.conda_exe -eq $privateExe) { $PrivateManager = $true }
+    if (!$CondaExe -and !$PrivateManager) {
+        if ($old.conda_exe -eq $privateExe) { $PrivateManager = $true }
+        elseif ($old.conda_exe -match '\\Scripts\\conda\.exe$' -and
+                [IO.File]::Exists($old.conda_exe)) { $CondaExe = $old.conda_exe }
+    }
 }
 if (!$PrivateManager -and !$CondaExe) { $CondaExe = Find-CondaProgram }
 if ($PrivateManager -or !$CondaExe) {
@@ -215,7 +219,21 @@ if ($PrivateManager -or !$CondaExe) {
     $CondaExe = [IO.Path]::GetFullPath($CondaExe)
     if (![IO.File]::Exists($CondaExe)) { throw "Conda not found: $CondaExe" }
     $condaBase = Split-Path -Parent (Split-Path -Parent $CondaExe)
-    Assert-SeparatePaths $CondaPrefix $condaBase
+    # Only one dedicated child of <base>\envs is allowed inside the base.
+    # Existing prefixes still require the normal data/environment pairing checks.
+    if ((Split-Path -Parent $CondaPrefix) -ne (Join-Path $condaBase 'envs')) {
+        Assert-SeparatePaths $CondaPrefix $condaBase
+    } elseif ((Split-Path -Leaf $CondaPrefix) -in @('base','root')) {
+        throw 'Choose a dedicated Conda environment name.'
+    } elseif (Test-Path -LiteralPath $CondaPrefix) {
+        $stamp = Join-Path $InstallRoot '.install-owner'
+        $proof = Join-Path $CondaPrefix '.fiji-mcp-owner'
+        if (![IO.File]::Exists($stamp) -or ![IO.File]::Exists($proof) -or
+            [IO.File]::ReadAllText($stamp).Trim() -notmatch '^[a-f0-9]{32}$' -or
+            [IO.File]::ReadAllText($stamp).Trim() -ne [IO.File]::ReadAllText($proof).Trim()) {
+            throw 'Refusing to modify an unverified environment inside the Conda base.'
+        }
+    }
     Assert-SeparatePaths $InstallRoot $condaBase
 }
 
@@ -237,7 +255,7 @@ if ($FijiSource) {
     if (!(Test-FijiDistribution $FijiSource)) { throw "FijiSource must contain jars and plugins: $FijiSource." }
 }
 
-Write-Host 'Fiji Research MCP 0.3.0 | Windows x64'
+Write-Host 'Fiji Research MCP 0.3.1 | Windows x64'
 Write-Host "Data: $InstallRoot"
 Write-Host "Environment: $CondaPrefix"
 Write-Host "Package manager: $CondaExe"
@@ -258,6 +276,21 @@ $processSettings = @{
     PIP_CONFIG_FILE = 'nul'
     PYTHONNOUSERSITE = '1'
     PYTHONPATH = $null
+    PYTHONHOME = $null
+    PYTHONDONTWRITEBYTECODE = '1'
+    VIRTUAL_ENV = $null
+    PIP_USER = $null
+    PIP_TARGET = $null
+    PIP_PREFIX = $null
+    CONDA_AUTO_UPDATE_CONDA = 'false'
+    CONDA_NOTIFY_OUTDATED_CONDA = 'false'
+    CONDA_SHORTCUTS = 'false'
+    CONDA_PREFIX = $null
+    CONDA_DEFAULT_ENV = $null
+    CONDA_SHLVL = $null
+    TEMP = (Join-Path $InstallRoot '.cache\temp')
+    TMP = (Join-Path $InstallRoot '.cache\temp')
+    TMPDIR = (Join-Path $InstallRoot '.cache\temp')
     FIJI_MCP_JAVA_HOME = $null
     MAVEN_OPTS = $null
     MAVEN_ARGS = $null
@@ -303,12 +336,18 @@ try {
         Assert-RegularDirectory $path
         New-Item -Path $path -ItemType Directory -Force | Out-Null
     }
+    Assert-RegularDirectory $processSettings.TEMP
+    [void][IO.Directory]::CreateDirectory($processSettings.TEMP)
     Assert-RegularDirectory $downloads
     New-Item -Path $downloads -ItemType Directory -Force | Out-Null
     $processSettings.CONDARC = Join-Path $cache 'condarc'
     $processSettings.CONDA_PKGS_DIRS = $condaPackageCache
     $processSettings.CONDA_ENVS_PATH = $condaEnvCache
-    Write-Utf8 $processSettings.CONDARC "channels: [conda-forge]$([Environment]::NewLine)register_envs: false"
+    $cacheYaml = $condaPackageCache.Replace("'", "''")
+    $lines = @('channels: [conda-forge]', 'register_envs: false', 'auto_update_conda: false',
+        'shortcuts: false', 'pkgs_dirs:  #!final', "  - '$cacheYaml'")
+    Write-Utf8 $processSettings.CONDARC (($lines -join [Environment]::NewLine) + [Environment]::NewLine)
+    if ($PrivateManager) { $processSettings.CONDARC = $null }
     Write-Utf8 $mavenSettings '<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"/>'
     foreach ($name in $processSettings.Keys) {
         Set-ProcessSetting $name $processSettings[$name]
@@ -318,18 +357,27 @@ try {
     $python = Join-Path $CondaPrefix 'python.exe'
     $javaHome = Get-DirectJavaHome $CondaPrefix
     $ready = $javaHome -and [IO.File]::Exists($python) -and [IO.File]::Exists((Join-Path $CondaPrefix 'conda-meta\history'))
-    if (!$ready -or $Repair) {
+    $mavenMissing = $Build -and ![IO.File]::Exists((Join-Path $CondaPrefix 'Library\bin\mvn.cmd'))
+    if (!$ready -or $Repair -or $mavenMissing) {
         Write-Host '[1/4] Provisioning a dedicated environment from conda-forge.'
         $action = 'create'
         if ([IO.File]::Exists((Join-Path $CondaPrefix 'conda-meta\history'))) { $action = 'install' }
         $options = @($action, '--yes', '--prefix', $CondaPrefix, '--override-channels',
             '--channel', 'conda-forge', '--strict-channel-priority', 'python=3.12', 'openjdk=21',
-            'maven=3.9', 'pip', 'setuptools>=68', 'wheel')
+            'pip', 'setuptools>=68', 'wheel')
+        if ($Build) { $options += 'maven=3.9' }
         if ($PrivateManager) {
             Get-PrivateManager $CondaExe
             $options = @('--no-rc', '--root-prefix', $env:MAMBA_ROOT_PREFIX) + $options
         }
-        Invoke-Checked $CondaExe $options 'Environment setup'
+        if ($action -eq 'create' -and (Test-Path -LiteralPath $CondaPrefix)) {
+            throw 'An unverified environment appeared during setup. Check the selected prefix.'
+        }
+        if ($PrivateManager) {
+            Invoke-Checked $CondaExe $options 'Environment setup'
+        } else {
+            Invoke-IsolatedConda $CondaExe $options $cache $condaPackageCache
+        }
         $javaHome = Get-DirectJavaHome $CondaPrefix
     } else { Write-Host '[1/4] Reusing Python and OpenJDK from the paired environment.' }
 
@@ -347,9 +395,11 @@ try {
     $env:JAVA_HOME = $javaHome
     $env:FIJI_MCP_JAVA_HOME = $javaHome
     $savedPath = $env:PATH
-    $env:PATH = "$javaHome\bin;$CondaPrefix;$CondaPrefix\Library\bin;$CondaPrefix\Scripts;$savedPath"
+    $env:PATH = "$javaHome\bin;$CondaPrefix;$CondaPrefix\Library\bin;$CondaPrefix\Scripts;$env:SystemRoot\System32;$env:SystemRoot"
     Invoke-Checked (Join-Path $javaHome 'bin\java.exe') @('-version') 'Java version check'
-    Invoke-Checked $python @('-I','-c','import sys; assert sys.version_info[:2] == (3, 12); print(sys.version)') 'Python version check'
+    Invoke-Checked $python @('-I','-B','-c',
+        'import pathlib,sys; assert sys.version_info[:2] == (3,12) and pathlib.Path(sys.prefix).resolve() == pathlib.Path(sys.argv[1]).resolve(); print(sys.version)',
+        $CondaPrefix) 'Python environment identity and version'
 
     Write-Host '[2/4] Preparing Fiji and the research bridge.'
     $buildStage = Join-Path $cache ('.build-' + [guid]::NewGuid().ToString('N'))
@@ -404,7 +454,7 @@ try {
     if ($Repair -or $Build -or !(Test-InstalledPackage $CondaPrefix $buildStage)) {
         Write-Host 'Installing the local package.'
         Invoke-Checked $python @('-I','-m','pip','--isolated','--disable-pip-version-check',
-            '--cache-dir',$pipCache,'install','--no-build-isolation','--index-url','https://pypi.org/simple',$buildStage) 'Python package installation'
+            '--cache-dir',$pipCache,'install','--no-user','--no-build-isolation','--index-url','https://pypi.org/simple',$buildStage) 'Python package installation'
     } else { Write-Host 'Installed package matches this release.' }
     Invoke-Checked $python @('-I','-m','pip','--isolated','--disable-pip-version-check','check') 'Package consistency'
     Write-Host '[3/4] Testing synthetic Western blots, replay, shutdown and cleanup.'
@@ -419,7 +469,8 @@ try {
         conda_exe = $CondaExe
         allow_custom_scripts = [bool]$EnableCustomScripts
         private_manager = [bool]$PrivateManager
-        version = '0.3.0'
+        version = '0.3.1'
+        direct_stdio = $true
         tool_timeout_sec = 180
     }
     $pending = Join-Path $InstallRoot '.install-pending.json'
@@ -428,7 +479,6 @@ try {
     $helperArgs = @('-I','-B','-X','utf8',$registrationHelper,$pending)
     if (!$NoRegister) { $helperArgs += '--register' }
     if ($hasRecord) { $helperArgs += @('--previous',$recordPath) }
-    $env:PATH = $savedPath
     Invoke-Checked $python $helperArgs 'MCP verification and Codex configuration'
     if ([IO.File]::Exists($recordPath)) {
         [IO.File]::Replace($pending,$recordPath,(Join-Path $InstallRoot ('install-' + [guid]::NewGuid().ToString('N') + '.bak')))
@@ -436,7 +486,10 @@ try {
     Write-Host "Input: $(Join-Path $InstallRoot 'input')"
     Write-Host "Output: $(Join-Path $InstallRoot 'output')"
     if ($NoRegister) { Write-Host 'PASS: standalone verification, Codex registration not requested.' }
-    else { Write-Host 'PASS: fiji-research registered and verified' }
+    else {
+        Write-Host 'PASS: fiji-research registered. Separate stdio test passed.'
+        Write-Host 'Restart the client and call fiji_status and list_methods natively in a new local session.'
+    }
 } finally {
     if (Get-Variable savedPath -Scope Local -ErrorAction SilentlyContinue) { $env:PATH = $savedPath }
     if ($buildStage -and (Split-Path -Parent $buildStage) -eq $cache -and (Test-Path -LiteralPath $buildStage) -and

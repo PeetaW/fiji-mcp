@@ -138,7 +138,12 @@ async def exercise(session, root, fixture):
     """.split())
     check(expected <= names, f"Missing MCP tools: {expected - names}")
     print(f"Discovered {len(names)} tools", flush=True)
+    check(not (root / ".session-scratch").exists(), "Tool discovery allocated a workspace")
+    await invoke(session, "list_methods")
+    check(not (root / ".session-scratch").exists(), "Method listing allocated a workspace")
     status = await invoke(session, "fiji_status")
+    check(status.get("session_storage") == "data", "Unexpected session storage")
+    check(status.get("output_writable") is True, "Output write probe failed")
     check(status["protocol_version"] == "research-1", "Wrong bridge")
     for headers in ({}, {"Authorization": "Bearer " + "A" * 43}):
         try:
@@ -259,13 +264,13 @@ async def main():
             path.write_bytes(data)
         mtimes = {path: path.stat().st_mtime_ns for path in originals}
         inherit = {"FIJI_HOME", "FIJI_MCP_JAVA_HOME", "JAVA_HOME", "FIJI_MCP_HEAP_MB",
-                   "PYTHONPATH", "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC", "PATH"}
+                   "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC", "PATH"}
         env = {key: value for key, value in os.environ.items() if key.upper() in inherit}
         env.update(FIJI_MCP_HOME=str(root), FIJI_MCP_INPUT=str(root / "input"), FIJI_MCP_OUTPUT=str(root / "output"),
                    FIJI_MCP_ALLOW_CUSTOM_SCRIPTS="true", TEMP=str(root / "tmp"),
                    TMP=str(root / "tmp"), TMPDIR=str(root / "tmp"), PYTHONUTF8="1",
                    PYTHONDONTWRITEBYTECODE="1")
-        server = StdioServerParameters(command=sys.executable, args=["-m", "fiji_mcp.research"], env=env)
+        server = StdioServerParameters(command=sys.executable, args=["-I", "-B", "-X", "utf8", "-m", "fiji_mcp.research"], env=env)
         async with stdio_client(server) as (read, write):
             async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=120)) as session:
                 port, custom_id = await exercise(session, root, fixture)

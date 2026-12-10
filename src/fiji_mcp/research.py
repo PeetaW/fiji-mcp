@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import hashlib
 from datetime import datetime, timezone
@@ -19,7 +20,6 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from subprocess import TimeoutExpired
-from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import uuid4
 
@@ -44,7 +44,7 @@ SENSITIVE_OPERATIONS = {
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_THUMBNAIL_BYTES = 4 * 1024 * 1024
 SESSION_OWNER_FILE = ".fiji-research-owner"
-SESSION_NAME = re.compile(r"session-[a-z0-9_]{8}\Z")
+SESSION_NAME = re.compile(r"session-(?:[a-z0-9_]{8}|[0-9a-f]{24})\Z")
 STALE_SESSION_AGE = 24 * 60 * 60
 TIFF_SIGNATURES = (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+")
 IMAGE_SIGNATURES = {
@@ -160,18 +160,87 @@ def scrub_stale_sessions(scratch_root: Path) -> None:
             continue
 
 
-def session_workspace(home: Path) -> TemporaryDirectory:
-    home.mkdir(parents=True, exist_ok=True)
-    scratch_root = home.resolve(strict=True) / ".session-scratch"
-    scratch_root.mkdir(mode=0o700, exist_ok=True)
-    if _is_reparse(scratch_root.lstat()):
-        raise RuntimeError("The Fiji session scratch directory cannot be a junction or symlink.")
-    scrub_stale_sessions(scratch_root)
-    temporary = TemporaryDirectory(prefix="session-", dir=scratch_root)
-    marker = Path(temporary.name) / SESSION_OWNER_FILE
-    with marker.open("x", encoding="ascii", newline="\n") as destination:
-        destination.write(f"{PROTOCOL_VERSION}\n{os.getpid()}\n")
-    return temporary
+@dataclass(frozen=True)
+class SessionWorkspace:
+    path: Path
+    storage: str
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.path)
+
+
+def _make_workspace(parent: Path, storage: str) -> SessionWorkspace:
+    # On Windows tempfile.mkdtemp can mistake ACL denial for a name collision
+    # and retry until TMP_MAX. Only actual collisions warrant retries.
+    for _ in range(4):
+        path = parent / ("session-" + secrets.token_hex(12))
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            continue
+        try:
+            marker = path / SESSION_OWNER_FILE
+            with marker.open("x", encoding="ascii", newline="\n") as destination:
+                destination.write(f"{PROTOCOL_VERSION}\n{os.getpid()}\n")
+        except BaseException:
+            shutil.rmtree(path)
+            raise
+        return SessionWorkspace(path, storage)
+    raise FileExistsError("Could not allocate a unique Fiji session directory.")
+
+
+def session_workspace(home: Path, input_root: Path, output_root: Path) -> SessionWorkspace:
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        scratch = home.resolve(strict=True) / ".session-scratch"
+        if scratch.is_relative_to(input_root) or scratch.is_relative_to(output_root):
+            raise ValueError("Session scratch cannot be inside input or output.")
+        scratch.mkdir(mode=0o700, exist_ok=True)
+        if _is_reparse(scratch.lstat()):
+            raise RuntimeError("The Fiji session scratch directory cannot be a junction or symlink.")
+        scrub_stale_sessions(scratch)
+        return _make_workspace(scratch, "data")
+    except OSError as error:
+        if not isinstance(error, PermissionError) and error.errno != errno.EROFS:
+            raise
+
+    # Use only the host's explicit temporary directories. Never pick the CWD,
+    # redirect persistent outputs or scan a shared temporary directory for deletion.
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        candidate = Path(os.environ.get(key, ""))
+        if not candidate.is_absolute() or candidate.anchor.startswith("\\\\"):
+            continue
+        try:
+            if _is_reparse(candidate.lstat()):
+                continue
+            parent = candidate.resolve(strict=True)
+            if parent.is_relative_to(input_root) or parent.is_relative_to(output_root):
+                continue
+            return _make_workspace(parent, "temp")
+        except OSError as error:
+            if not isinstance(error, (PermissionError, FileNotFoundError, NotADirectoryError)) and error.errno != errno.EROFS:
+                raise
+    raise PermissionError(
+        "Cannot create Fiji scratch space. Allow writes to FIJI_MCP_HOME/.session-scratch "
+        "or supply a writable local TEMP directory to the MCP host."
+    )
+
+
+def output_writable(root: Path) -> bool:
+    """Probe actual directory and file creation without touching existing results."""
+    probe = root / (".fiji-write-check-" + uuid4().hex)
+    try:
+        probe.mkdir(mode=0o700)
+    except OSError:
+        return False
+    try:
+        with (probe / "check").open("xb") as stream:
+            stream.write(b"1")
+    except OSError:
+        return False
+    finally:
+        shutil.rmtree(probe)
+    return True
 
 
 def snapshot_image(source: Path, snapshot: Path) -> None:
@@ -192,10 +261,13 @@ def available_port() -> int:
 
 
 class ResearchSession:
-    def __init__(self, input_root: Path, output_root: Path, workspace: Path):
+    def __init__(self, input_root: Path, output_root: Path, workspace: Path | None = None,
+                 *, home: Path | None = None):
         self.input_root = input_root
         self.output_root = output_root
-        self.workspace = workspace
+        self.home = home or output_root.parent
+        self._workspace = workspace
+        self.temporary: SessionWorkspace | None = None
         self.allow_custom_scripts = os.getenv("FIJI_MCP_ALLOW_CUSTOM_SCRIPTS", "").lower() in {
             "1", "true", "yes",
         }
@@ -208,6 +280,15 @@ class ResearchSession:
         self._connection: ClientConnection | None = None
         self._port: int | None = None
         self._token: str | None = None
+
+    @property
+    def workspace(self) -> Path:
+        # Discovery-only clients may disconnect immediately after tools/list.
+        # Allocate once, on first use, never during initialize or method listing.
+        if self._workspace is None:
+            self.temporary = session_workspace(self.home, self.input_root, self.output_root)
+            self._workspace = self.temporary.path
+        return self._workspace
 
     def _record(self, operation: str, **details: Any) -> None:
         """Separate append-only records avoid cross-session log collisions or temp-file references."""
@@ -362,6 +443,8 @@ class ResearchSession:
         suffix = source.suffix.lower()
         if suffix not in IMAGE_SIGNATURES:
             raise ValueError("Import a TIFF, PNG, JPEG, BMP, or GIF image.")
+        if not output_writable(self.output_root):
+            raise PermissionError("FIJI_MCP_OUTPUT must be writable to record the import. No image opened.")
         image_id = uuid4().hex
         snapshot = self.workspace / f"{image_id}{suffix}"
         try:
@@ -449,15 +532,14 @@ class ResearchSession:
 def create_server() -> FastMCP:
     from .workflows import register_workflows
 
-    home = Path(os.getenv("FIJI_MCP_HOME", Path.home() / ".fiji-mcp")).expanduser()
+    home = Path(os.getenv("FIJI_MCP_HOME") or Path.home() / ".fiji-mcp").expanduser()
     if not home.is_absolute():
         raise ValueError("FIJI_MCP_HOME must be an absolute directory path.")
     input_root = configured_root("FIJI_MCP_INPUT", home / "input")
     output_root = configured_root("FIJI_MCP_OUTPUT", home / "output")
     if input_root.is_relative_to(output_root) or output_root.is_relative_to(input_root):
         raise ValueError("Keep the input and output directories separate.")
-    temporary = session_workspace(home)
-    session = ResearchSession(input_root, output_root, Path(temporary.name).resolve())
+    session = ResearchSession(input_root, output_root, home=home)
 
     @asynccontextmanager
     async def lifespan(_server: FastMCP):
@@ -475,7 +557,8 @@ def create_server() -> FastMCP:
                     # Retry only sharing/access errors, and surface persistent failures.
                     for delay in (0.05, 0.1, 0.2, None):
                         try:
-                            temporary.cleanup()
+                            if session.temporary is not None:
+                                session.temporary.cleanup()
                             break
                         except PermissionError as error:
                             if delay is None or getattr(error, "winerror", None) not in (5, 32):
@@ -494,9 +577,11 @@ def create_server() -> FastMCP:
 
     @mcp.tool()
     async def fiji_status() -> dict:
-        """Start Fiji if needed and report research bridge status."""
+        """Start Fiji if needed, report session storage and probe output with a disposable file."""
         result = await session.request("status")
-        return {**result, "port": session._port}
+        assert session.temporary is not None
+        return {**result, "port": session._port, "session_storage": session.temporary.storage,
+                "output_writable": output_writable(session.output_root)}
 
     @mcp.tool()
     async def import_image(relative_path: str) -> dict:

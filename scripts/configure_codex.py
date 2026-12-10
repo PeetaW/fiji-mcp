@@ -15,6 +15,41 @@ SERVER = "fiji-research"
 
 
 def server_settings(installation: dict) -> dict:
+    # Retain the exact historical renderers for guarded upgrades and uninstall.
+    # Only records written by the updated installer opt into the new format.
+    current = installation.get("direct_stdio", False)
+    if current or installation.get("anaconda_local", False):
+        prefix = Path(installation["conda_prefix"])
+        data = Path(installation["install_root"])
+        jdk = Path(installation["java_home"])
+        win = Path(os.environ["SystemRoot"])
+        env = {
+            "FIJI_MCP_HOME": str(data),
+            "FIJI_MCP_INPUT": str(data / "input"),
+            "FIJI_MCP_OUTPUT": str(data / "output"),
+            "FIJI_HOME": str(prefix / "opt" / "Fiji.app"),
+            "FIJI_MCP_JAVA_HOME": str(jdk),
+            "JAVA_HOME": str(jdk),
+            "FIJI_MCP_ALLOW_CUSTOM_SCRIPTS": "false",
+            "FIJI_MCP_HEAP_MB": "4096",
+        }
+        if current:
+            # Leave the host's per-process TEMP available for restricted sessions.
+            env["FIJI_MCP_ALLOW_CUSTOM_SCRIPTS"] = str(bool(installation.get("allow_custom_scripts", False))).lower()
+            env["SYSTEMROOT"] = str(win)
+        else:
+            temp = str(data / ".cache" / "temp")
+            env.update(TEMP=temp, TMP=temp, TMPDIR=temp)
+        env["PATH"] = os.pathsep.join(map(str, (
+            jdk / "bin", prefix, prefix / "Library" / "bin", prefix / "Scripts", win / "System32", win,
+        )))
+        return {
+            "command": str(prefix / "python.exe"),
+            "args": ["-I", "-B", "-X", "utf8", "-m", "fiji_mcp.research"],
+            "startup_timeout_sec": 90,
+            "tool_timeout_sec": int(installation.get("tool_timeout_sec", 180)),
+            "env": env,
+        }
     standalone = installation.get("private_manager", False)
     return {
         "command": installation["python_exe"] if standalone else installation["conda_exe"],
@@ -157,6 +192,10 @@ async def smoke_test(settings: dict) -> None:
                     methods = methods.get("result", [])
                 if not any(m.get("method_id") == "western-blot" and m.get("version") == 1 for m in methods):
                     raise RuntimeError("Missing Western blot v1.")
+                if status.get("output_writable") is False:
+                    raise RuntimeError("Fiji connected, but FIJI_MCP_OUTPUT failed its write check.")
+                print(f"Session storage: {status.get('session_storage', 'legacy')} | "
+                      f"Output write check: {status.get('output_writable', 'unavailable')}", flush=True)
                 print(f"Fiji {status['fiji_version']} | Java {status['java_version']} | "
                       f"{len(available)} tools | western-blot v1", flush=True)
         with socket.socket() as probe:
@@ -176,19 +215,28 @@ def main() -> None:
     parser.add_argument("installation", type=Path)
     parser.add_argument("--previous", type=Path)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true",
+                      help="Compare the saved registration and run a separate stdio test without editing settings.")
     mode.add_argument("--register", action="store_true")
     mode.add_argument("--unregister", action="store_true")
     args = parser.parse_args()
     settings = load_settings(args.installation)
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
     config = codex_home / "config.toml"
+    if args.check:
+        saved = tomllib.loads(config.read_text(encoding="utf-8-sig")).get("mcp_servers", {}).get(SERVER)
+        if saved != settings:
+            raise ValueError("Saved fiji-research registration does not match this installation. No changes made.")
+        print("Registration matches. Testing a separate stdio client, not native tool visibility.", flush=True)
+        asyncio.run(smoke_test(settings))
+        return
     if args.unregister:
         print(change_config(config, None, settings))
         return
+    asyncio.run(smoke_test(settings))
     snippet_path = args.installation.with_name("codex-fiji-mcp.toml")
     snippet_path.write_text(render_table(settings), encoding="utf-8", newline="\n")
     print(f"Codex MCP configuration snippet: {snippet_path}")
-    asyncio.run(smoke_test(settings))
     if args.register:
         previous = load_settings(args.previous) if args.previous else None
         print(change_config(config, settings, previous))

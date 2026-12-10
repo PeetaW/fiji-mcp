@@ -15,6 +15,9 @@ from fiji_mcp.research import (
     ResearchSession,
     resolve_under,
     scrub_stale_sessions,
+    session_workspace,
+    output_writable,
+    _is_reparse,
 )
 
 
@@ -30,6 +33,100 @@ class ResearchSessionTests(unittest.IsolatedAsyncioTestCase):
             folder.mkdir()
         self.session = ResearchSession(self.input, self.output, self.workspace)
 
+    def test_denied_session_creation_uses_host_temp_only(self):
+        scratch = self.workspace / ".session-scratch"
+        scratch.mkdir()
+        temp = self.workspace / "temp"
+        temp.mkdir()
+        original = Path.mkdir
+        attempts = []
+
+        def restricted(path, *args, **kwargs):
+            if path.parent == scratch:
+                attempts.append(path)
+                raise PermissionError("read-only mount")
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", restricted), patch.dict(os.environ, TEMP=str(temp)):
+            session = ResearchSession(self.input, self.output, home=self.workspace)
+            self.assertIsNone(session.temporary)
+            path = session.workspace
+            self.assertEqual(len(attempts), 1)
+            self.assertEqual(session.temporary.storage, "temp")
+            self.assertEqual(path.parent, temp)
+            self.assertIs(session.workspace, path)
+            self.assertTrue((path / SESSION_OWNER_FILE).is_file())
+            self.assertEqual(session.output_root, self.output)
+            session.temporary.cleanup()
+            self.assertFalse(path.exists())
+
+    def test_no_implicit_fallback_to_cwd_input_or_output(self):
+        with patch.dict(os.environ, TEMP=str(self.input), TMP=str(self.output), TMPDIR="."):
+            with patch("fiji_mcp.research._make_workspace", side_effect=PermissionError) as create:
+                with self.assertRaisesRegex(PermissionError, "writable local TEMP"):
+                    session_workspace(self.workspace, self.input, self.output)
+                create.assert_called_once()
+
+    def test_invalid_scratch_does_not_trigger_permission_fallback(self):
+        (self.workspace / ".session-scratch").write_text("keep")
+        with self.assertRaises(FileExistsError):
+            session_workspace(self.workspace, self.input, self.output)
+
+    def make_directory_link(self, link):
+        if os.name != "nt":
+            link.symlink_to(self.output, target_is_directory=True)
+            return
+        import _winapi
+        try:
+            _winapi.CreateJunction(str(self.output), str(link))
+        except PermissionError as error:
+            if error.winerror != 5:
+                raise
+            self.skipTest("The Windows host denies creation of test junctions (WinError 5)")
+
+    @unittest.skipUnless(os.name == "nt", "Windows reparse point")
+    def test_existing_windows_compatibility_link_is_outside_users(self):
+        # Read metadata only. This also exercises real resolution on restricted hosts.
+        users = Path(os.environ["SystemDrive"] + "\\") / "Users"
+        link = users / "All Users"
+        try:
+            info = link.lstat()
+        except FileNotFoundError:
+            self.skipTest("No Windows All Users compatibility link")
+        if not _is_reparse(info) or link.resolve().is_relative_to(users):
+            self.skipTest("Windows uses a different profile layout")
+        with self.assertRaisesRegex(ValueError, "stay inside"):
+            resolve_under(users, link.name, must_exist=True)
+
+    def test_reparse_guard_does_not_fall_back_to_temp(self):
+        with patch("fiji_mcp.research._is_reparse", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "junction"):
+                session_workspace(self.workspace, self.input, self.output)
+
+    def test_session_rejects_junction_even_when_temp_is_available(self):
+        link = self.workspace / ".session-scratch"
+        self.make_directory_link(link)
+        with self.assertRaisesRegex(RuntimeError, "junction"):
+            session_workspace(self.workspace, self.input, self.output)
+
+    def test_output_probe_preserves_results(self):
+        keep = self.output / "results.csv"
+        keep.write_bytes(b"unchanged")
+        self.assertTrue(output_writable(self.output))
+        self.assertEqual(list(self.output.iterdir()), [keep])
+        self.assertEqual(keep.read_bytes(), b"unchanged")
+        with patch.object(Path, "mkdir", side_effect=PermissionError):
+            self.assertFalse(output_writable(self.output))
+
+    async def test_read_only_output_refuses_import_before_opening_image(self):
+        (self.input / "one.png").write_bytes(PNG_SIGNATURE)
+        with patch("fiji_mcp.research.output_writable", return_value=False), \
+                patch.object(self.session, "request", new=AsyncMock()) as request:
+            with self.assertRaisesRegex(PermissionError, "FIJI_MCP_OUTPUT"):
+                await self.session.import_image("one.png")
+            request.assert_not_awaited()
+            self.assertEqual(list(self.workspace.iterdir()), [])
+
     def test_path_resolution_keeps_paths_in_their_root(self):
         self.assertEqual(self.session.resolve_output("sub/report.csv"), self.output / "sub/report.csv")
         for relative in ("", ".", "../escape", "a/../../escape", r"a\..\escape", "C:escape",
@@ -39,12 +136,7 @@ class ResearchSessionTests(unittest.IsolatedAsyncioTestCase):
 
     def test_symlink_outside_root_is_rejected(self):
         link = self.input / "link"
-        if os.name == "nt":
-            import _winapi
-
-            _winapi.CreateJunction(str(self.output), str(link))
-        else:
-            link.symlink_to(self.output, target_is_directory=True)
+        self.make_directory_link(link)
         (self.output / "hidden.png").write_bytes(PNG_SIGNATURE)
         with self.assertRaises(ValueError):
             self.session.resolve_input("link/hidden.png")

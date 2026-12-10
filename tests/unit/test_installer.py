@@ -89,6 +89,31 @@ class RegistrationTests(unittest.TestCase):
             config.change_config(self.path, self.new)
         self.assertEqual(self.path.read_bytes(), b"broken=[")
 
+    def test_direct_launch_migrates_both_historical_registration_formats(self):
+        with patch.dict(os.environ, SystemRoot=str(self.base / "Windows")):
+            new = config.server_settings(dict(self.info, direct_stdio=True))
+            old_local = config.server_settings(dict(self.info, anaconda_local=True))
+        self.assertEqual(new["command"], str(self.base / "env" / "python.exe"))
+        self.assertEqual(new["args"], ["-I", "-B", "-X", "utf8", "-m", "fiji_mcp.research"])
+        self.assertEqual(new["env"]["FIJI_MCP_ALLOW_CUSTOM_SCRIPTS"], "false")
+        self.assertEqual(old_local["env"]["TEMP"], str(self.base / "data/.cache/temp"))
+        self.assertFalse({"TEMP", "TMP", "TMPDIR", "PYTHONPATH"} & new["env"].keys())
+        self.assertEqual(tomllib.loads(config.render_table(new))["mcp_servers"][config.SERVER], new)
+        for prior in (self.old, old_local):
+            with self.subTest(command=prior["command"]):
+                self.path.write_bytes(self.original)
+                config.change_config(self.path, prior)
+                config.change_config(self.path, new, prior)
+                self.assertTrue(self.path.read_bytes().startswith(self.original))
+                self.assertIn("Already", config.change_config(self.path, new))
+                config.change_config(self.path, None, new)
+                self.assertEqual(tomllib.loads(self.path.read_text()), tomllib.loads(self.original.decode()))
+
+    def test_direct_launch_preserves_explicit_script_policy(self):
+        with patch.dict(os.environ, SystemRoot=str(self.base / "Windows")):
+            new = config.server_settings(dict(self.info, direct_stdio=True, allow_custom_scripts=True))
+        self.assertEqual(new["env"]["FIJI_MCP_ALLOW_CUSTOM_SCRIPTS"], "true")
+
     def test_private_bootstrap_not_needed_at_runtime(self):
         s = config.server_settings(dict(self.info, private_manager=True))
         self.assertEqual(s["command"], self.info["python_exe"])
@@ -129,6 +154,29 @@ class WindowsPlanTests(unittest.TestCase):
         text = self.run_plan("-FijiSource", fiji, "-CondaExe", conda, "-NoRegister")
         self.assertIn(b"Copy local Fiji", text)
         self.assertIn(b"Register: False", text)
+
+    def test_allow_only_dedicated_named_conda_prefix(self):
+        base = self.tmp / "Conda"
+        conda = base / "Scripts/conda.exe"
+        touch(conda)
+        self.prefix = base / "envs/fiji_mcp_env"
+        self.assertIn(b"Register: True", self.run_plan("-CondaExe", conda, "-DownloadFiji"))
+        self.assertFalse(self.prefix.exists())
+        for suffix in ("", "envs", "envs/base", "envs/other/nested", "Lib/package"):
+            with self.subTest(suffix=suffix):
+                self.prefix = base / suffix
+                self.run_plan("-CondaExe", conda, "-DownloadFiji", success=False)
+
+    def test_named_environment_with_only_a_prefix_pointer_is_not_owned(self):
+        base = self.tmp / "Conda"
+        conda = base / "Scripts/conda.exe"
+        touch(conda)
+        self.prefix = base / "envs/other"
+        touch(self.prefix / "unrelated")
+        self.root.mkdir()
+        (self.root / ".install-prefix").write_text(str(self.prefix), encoding="utf8")
+        self.run_plan("-CondaExe", conda, "-DownloadFiji", success=False)
+        self.assertTrue((self.prefix / "unrelated").is_file())
 
     def test_environment_and_data_must_be_separate(self):
         self.prefix = self.root / "env"

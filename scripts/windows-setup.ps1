@@ -35,6 +35,42 @@ function Find-CondaProgram {
     }
 }
 
+function Invoke-IsolatedConda {
+    param([string]$Program, [string[]]$Options, [string]$Cache, [string]$PackageCache)
+    # Scope Conda profile writes to setup. Codex registration must use the real profile.
+    $profileDir = Join-Path $Cache 'profile'
+    $manager = Split-Path -Parent (Split-Path -Parent $Program)
+    $scoped = @{
+        HOME = $profileDir
+        USERPROFILE = $profileDir
+        APPDATA = (Join-Path $profileDir 'AppData\Roaming')
+        LOCALAPPDATA = (Join-Path $profileDir 'AppData\Local')
+        PATH = "$manager;$manager\Library\bin;$manager\Scripts;$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
+    }
+    foreach ($dir in @($profileDir, (Join-Path $profileDir 'AppData'), $scoped.APPDATA, $scoped.LOCALAPPDATA)) {
+        Assert-RegularDirectory $dir
+        [void][IO.Directory]::CreateDirectory($dir)
+    }
+    $saved = @{}
+    Push-Location -LiteralPath $Cache
+    try {
+        foreach ($name in $scoped.Keys) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            Set-ProcessSetting $name $scoped[$name]
+        }
+        $raw = & $Program config --show pkgs_dirs register_envs --json
+        if ($LASTEXITCODE -ne 0) { throw 'Conda cache check failed. Check your Conda version or use -PrivateManager.' }
+        $cfg = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
+        if (@($cfg.pkgs_dirs).Count -ne 1 -or $cfg.pkgs_dirs[0] -ne $PackageCache -or $cfg.register_envs) {
+            throw 'Unexpected shared package cache or registration setting. No environment changes made.'
+        }
+        Invoke-Checked $Program $Options 'Environment setup'
+    } finally {
+        foreach ($name in $saved.Keys) { Set-ProcessSetting $name $saved[$name] }
+        Pop-Location
+    }
+}
+
 function Get-PrivateManager {
     param([string]$Target)
     $uri = 'https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-win-64.exe'
@@ -111,7 +147,7 @@ function Test-InstalledPackage {
         $dest = Join-Path $installed $item.FullName.Substring($pkg.Length + 1)
         if (![IO.File]::Exists($dest) -or (Get-Sha256 $item.FullName) -ne (Get-Sha256 $dest)) { return $false }
     }
-    return [IO.File]::Exists((Join-Path $Prefix 'Lib\site-packages\fiji_mcp-0.3.0.dist-info\METADATA'))
+    return [IO.File]::Exists((Join-Path $Prefix 'Lib\site-packages\fiji_mcp-0.3.1.dist-info\METADATA'))
 }
 
 function Test-SameInstall {
