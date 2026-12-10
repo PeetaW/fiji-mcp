@@ -1,8 +1,18 @@
 # Fiji Research MCP
 
-[Download for Windows x64](https://github.com/PeetaW/fiji-mcp/archive/refs/heads/main.zip) · [繁體中文原版說明（0.3.0）](README.zh-TW.md) · [Fixes and test results](CHANGELOG.md) · [MIT license](LICENSE)
+[Download for Windows x64](https://github.com/PeetaW/fiji-mcp/archive/refs/heads/main.zip) · [繁體中文原版說明（0.3.0）](README.zh-TW.md) · [Changelog and test results](CHANGELOG.md) · [MIT license](LICENSE)
 
-Fiji Research MCP lets a local MCP client such as Codex open copies of selected images in a dedicated Fiji instance, show proposed regions of interest (ROIs), and run reviewed analyses. Version **0.3.1** exposes **29 tools**. Its built-in analysis method is **Western blot target / loading control, v1**. Use `list_methods` to see additional methods saved on your machine.
+Use a local MCP client such as Codex to open copies of your images in Fiji, review regions of interest (ROIs), and quantify Western blot bands against a loading control. You can inspect both overlays before approving a batch and replay the analysis from saved inputs, ROIs, and method versions.
+
+## Acknowledgments
+
+Fiji Research MCP is an independently maintained fork of [SteffenPL/fiji-mcp](https://github.com/SteffenPL/fiji-mcp). Thank you to **Steffen Plunder** for creating the original MCP server and Java bridge that connect language models to Fiji and ImageJ.
+
+This fork adds a Windows installer, a dedicated Fiji process for each analysis session, and a paired Western blot workflow that checks Fiji measurements against an independent Python calculation.
+
+## Quick links
+
+[Install on Windows](#install-on-windows) · [Use an existing Conda installation](#locations-and-installation-options) · [Analyze a Western blot](#analyze-a-western-blot) · [Tool reference](#tool-reference) · [Troubleshooting](#troubleshooting-and-maintenance) · [Data handling](#data-handling)
 
 ## Install on Windows
 
@@ -22,7 +32,7 @@ Use your normal Windows x64 desktop account. The first installation needs intern
 | `output_writable` | `true` before importing images or saving results. The check creates and removes a disposable directory and file under `output`. |
 | `list_methods` | An entry with `method_id: "western-blot"` and `version: 1` |
 
-The installer checks a separate stdio client. A successful registration alone does not establish that the current chat can call the tools. A web-only chat may have no access to a local executable. See [Codex MCP configuration](https://developers.openai.com/codex/mcp/).
+The installer verifies the server with a separate stdio client. The two calls above check whether your current chat can use it. A web-only chat may have no access to a local executable. See [Codex MCP configuration](https://developers.openai.com/codex/mcp/).
 
 ### Locations and installation options
 
@@ -71,7 +81,7 @@ Place your selected images under `input`. The paired workflow requires single-pa
 3. After explicit approval, retain the complete returned `job`, including its `confirmation_token`, set `confirmed` to `true` and send it in `submit_batch(jobs=[...])`. Prepare a fresh job if an image, ROI, parameter or method version changes.
 4. Follow `get_batch_status`. Use successful jobs only after checking lane QC and the Fiji comparison. `cancel_batch` stops at a job boundary. `rerun_workflow` uses the saved snapshots and versions and creates new output.
 
-Example of a manually specified lane in `pairs` for two images with matching coordinates
+For two images with matching coordinates, you can specify one lane in `pairs` as follows.
 
 ```json
 [
@@ -94,6 +104,8 @@ Check flags for saturation, zero pixels and nonpositive net signals. Invalid lan
 Under `output/workflows/batches/<batch_id>/`, keep the manifest, snapshots, hashes, method versions, parameters and ROIs together. Western blot results include `results.csv`, `results.xlsx`, `western-result.json`, overlays, an ROI ZIP, the executed macro, `fiji-results.csv` and `fiji-comparison.json`. Python and Fiji measurements must agree within relative and absolute tolerances of `1e-6`. Mismatches fail the job and retain diagnostics.
 
 ## Tool reference
+
+Version **0.3.1** exposes **29 tools**. The built-in analysis method is **Western blot target / loading control, v1**. Call `list_methods` to see the methods available on your machine, including any you have added.
 
 | Purpose | Tools |
 | --- | --- |
@@ -151,8 +163,8 @@ $codex = (Get-Command codex.exe -ErrorAction Stop).Source
 
 ## Data handling
 
-The client starts a dedicated JVM over a session-authenticated loopback bridge. Standard imports use session copies. On normal stdio shutdown the server closes its JVM and removes the session directory. An abrupt host shutdown can leave scratch files. Subsequent use of the data scratch root checks for marked, inactive sessions older than 24 hours. Shared host temp folders are never scanned for deletion.
+The MCP server starts a dedicated Java process and connects to it through an authenticated loopback bridge. Standard imports use session copies. On normal stdio shutdown the server closes its JVM and removes the session directory. An abrupt host shutdown can leave scratch files. Subsequent use of the data scratch root checks for marked, inactive sessions older than 24 hours. Shared host temp folders are never scanned for deletion.
 
 Keep sensitive images and outputs within your institution's approved boundaries. A cloud-backed client may transmit previews, logs or results to its service. Review the client and data policy before using identifiable material.
 
-Based on [SteffenPL/fiji-mcp](https://github.com/SteffenPL/fiji-mcp). The [archived upstream material](https://github.com/PeetaW/fiji-mcp/tree/main/archive/upstream) describes a retired fixed-port workflow.
+For historical context, the [archived upstream documentation](https://github.com/PeetaW/fiji-mcp/tree/main/archive/upstream) describes the fixed-port workflow that this fork no longer uses.
