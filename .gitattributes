@@ -1,0 +1,6 @@
+# Keep the end-user archive focused on the current Windows application.
+archive export-ignore
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.jar binary
+*.tif binary

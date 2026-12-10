@@ -1,6 +1,6 @@
 [project]
 name = "fiji-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "Session-scoped Fiji research MCP with paired Western blot workflows"
 requires-python = ">=3.11"
 dependencies = [
@@ -19,12 +19,14 @@ fiji-mcp = "fiji_mcp.research:main"
 fiji-research = "fiji_mcp.research:main"
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/fiji_mcp"]
-artifacts = ["src/fiji_mcp/data/*.jar", "src/fiji_mcp/data/*.ijm"]
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+fiji_mcp = ["data/*.jar", "data/*.ijm"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]

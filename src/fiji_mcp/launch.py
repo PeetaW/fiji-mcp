@@ -12,15 +12,22 @@ BRIDGE_MAIN = "com.fiji.mcp.bridge.ResearchMain"
 
 
 def java_home() -> Path:
+    """Supervise the real JVM, including when an older config points at a Conda shim."""
     configured = os.environ.get("FIJI_MCP_JAVA_HOME") or os.environ.get("JAVA_HOME")
     prefix = Path(sys.prefix)
-    candidates = [Path(configured)] if configured else [
-        prefix / "Library", prefix / "Library" / "jre", prefix / "Library" / "lib" / "jvm", prefix
-    ]
-    for candidate in candidates:
-        if (candidate / "bin" / "java.exe").is_file():
+    roots = [Path(configured)] if configured else [prefix / "Library", prefix]
+    for root in roots:
+        # On Windows, conda-forge's Library/bin/java.exe may start a second
+        # java.exe. Waiting for or killing the first PID then leaves DLLs locked.
+        for candidate in (root / "lib" / "jvm", root / "Library" / "lib" / "jvm",
+                          root, root / "jre"):
+            if not (candidate / "bin" / "java.exe").is_file():
+                continue
+            if os.name == "nt" and not any((candidate / path).is_file() for path in (
+                    "bin/server/jvm.dll", "jre/bin/server/jvm.dll", "bin/client/jvm.dll")):
+                continue
             return candidate.resolve()
-    raise RuntimeError("Set FIJI_MCP_JAVA_HOME to the dedicated JDK directory containing bin/java.exe.")
+    raise RuntimeError("No direct JVM found. Point FIJI_MCP_JAVA_HOME at the Java home with bin/server/jvm.dll.")
 
 
 def java_args(fiji: Path, jdk: Path, workspace: Path) -> list[str]:

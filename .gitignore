@@ -24,6 +24,7 @@ build/
 
 # Java / Maven
 fiji-plugin/target/
+fiji-plugin/dependency-reduced-pom.xml
 *.class
 *.jar
 *.war

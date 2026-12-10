@@ -350,7 +350,7 @@ class ResearchSession:
                 with suppress(OSError):
                     process.stdin.close()
             try:
-                await asyncio.to_thread(process.wait, 0.5)
+                await asyncio.to_thread(process.wait, 0.8)
             except TimeoutExpired:
                 with suppress(ProcessLookupError):
                     process.kill()
@@ -471,7 +471,16 @@ def create_server() -> FastMCP:
                     finally:
                         await session.close()
                 finally:
-                    temporary.cleanup()
+                    # Windows may release a native DLL shortly after JVM exit.
+                    # Retry only sharing/access errors, and surface persistent failures.
+                    for delay in (0.05, 0.1, 0.2, None):
+                        try:
+                            temporary.cleanup()
+                            break
+                        except PermissionError as error:
+                            if delay is None or getattr(error, "winerror", None) not in (5, 32):
+                                raise
+                            await asyncio.sleep(delay)
 
     mcp = FastMCP("Fiji Research", lifespan=lifespan, instructions=(
         "Import only files explicitly selected by the user from the input directory. "

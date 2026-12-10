@@ -1,46 +1,65 @@
-# Fiji Research MCP
+# Fiji Research MCP 0.3.0
 
-讓支援本機 stdio 的 MCP 用戶端在 Windows 啟動專用 Fiji，檢視與量測影像、編修 ROI、執行受信任腳本，並將確認過的方法用於多張影像。第一個內建分析方法是 **Western blot 配對定量**。你也能建立新的 ImageJ 巨集方法，保留版本，逐批重跑。
+在 Windows 上用 Codex 操作專用的 Fiji / ImageJ，查看影像、調整 ROI、批次量測並保存可重跑的分析紀錄。內建 **Western blot 配對定量 v1**，也可擴充經審閱的 ImageJ 巨集方法。29 個 MCP 工具涵蓋影像處理、預覽與工作管理等操作，分析方法以 `list_methods` 的回傳為準。
 
-本專案衍生自 [SteffenPL/fiji-mcp](https://github.com/SteffenPL/fiji-mcp)，沿用 [MIT 授權](LICENSE)。本分支已更換啟動方式、連線驗證、檔案介面及分析流程。舊的固定連接埠、手動 Start Bridge 與 `--save-trace` 設定不適用。
+**[下載 Windows 安裝包 ZIP](https://github.com/PeetaW/fiji-mcp/archive/refs/heads/main.zip)** · [操作範例](#操作範例) · [升級與移除](#升級與移除) · [驗收與維護](#驗收與維護)
 
-## 在 Windows 安裝
+## 在另一台 Windows 電腦安裝
 
-使用一般 Windows 帳號與現有 Miniconda。每台電腦各裝一份。預設需要 D 槽、可互動的桌面，以及安裝期間可連到 conda-forge、PyPI、Fiji 下載站。可指定現有 Fiji 來源以省去 Fiji 下載。無須 Git、Docker、VM、額外帳號或全域安裝 Java、Python、Maven。
+適用於 **Windows x64 互動式桌面**。請用日常登入的帳號執行。第一次安裝需網路與可寫入的本機磁碟。預設流程無須系統管理員權限、D 槽、Git、另設 Windows 帳號或預裝 Python、Java、Conda 和 Fiji。要讓對話使用本機工具，請在同一台電腦使用支援 stdio MCP 的 Codex 用戶端。
 
-1. [下載 main 原始碼 ZIP](https://github.com/PeetaW/fiji-mcp/archive/refs/heads/main.zip)，完整解壓至短路徑，例如 `D:\Tools\fiji-mcp-main`。勿把原始碼解壓到下方資料或環境目錄。
-2. 雙擊 `Install-FijiMCP.cmd`。要讓本機 Codex 載入工具就選 **Y**。此入口使用隨附的研究版 JAR，先驗證 SHA-256。安裝時會開啟測試用 Fiji，請等它自行結束。
-3. 確認看到 `PASS: stdio acceptance`、工具清單測試和成功註冊或既有設定相同的訊息。重新啟動支援本機 MCP 的 Codex 並新開對話。若選 **N**，可用安裝產生的 `codex-fiji-mcp.toml` 自行設定。一般雲端對話不會自動連上本機。
-4. 第一次只要求「使用 fiji-research 呼叫 fiji_status 和 list_methods，列出版本和可用方法」。應看到 `protocol_version = research-1` 與 `western-blot`。需要影像時再把選定的檔案放入 `input`。
+1. 下載上方 ZIP，按「全部解壓縮」，放在短路徑。不要在壓縮檔內執行，也不要將解壓目錄當作環境或資料目錄。
+2. 雙擊 **`Install-FijiMCP.cmd`**。安裝器會準備專用環境、測試合成影像、檢查 Java 關閉，再自動註冊 `fiji-research`。測試期間若看到 Fiji 視窗，讓它自行關閉。
+3. 等到顯示 **`PASS: fiji-research registered and verified`**。完全結束並重開 Codex，開一個新對話，貼上下方指令。
 
-### 目錄與選項
+> 請實際使用 fiji-research 呼叫 fiji_status 與 list_methods，回報連線、Fiji 與 Java 版本，列出可用分析方法。
 
-| 項目 | 預設路徑或用途 |
+應看到 `connected=true`、`protocol_version=research-1` 和 `western-blot` 第 1 版。一般雲端對話不會自動取得本機連線。請在每台電腦各跑一次安裝器，保留該機產生的設定，不要跨電腦複製整份 `config.toml` 或 Conda 環境。
+
+### 安裝器如何選擇位置和軟體
+
+| 項目 | 新安裝的預設行為 |
 | --- | --- |
-| 安裝資料 | `D:\Fiji-MCP`，含安裝紀錄、設定片段和下載快取 |
-| 專用環境 | `D:\miniconda env\fiji_mcp_env`，指定 Python 3.12、OpenJDK 21、Maven 3.9 |
-| 專用 Fiji | 環境內的 `opt\Fiji.app`，安裝器只更新此副本中的橋接外掛 |
-| 匯入 | `D:\Fiji-MCP\input`，以相對路徑指定檔案 |
-| 研究紀錄 | `D:\Fiji-MCP\output`，保留方法、輸入快照、分析資料與執行紀錄 |
-| 暫存 | `D:\Fiji-MCP\.session-scratch` 內每個工作階段各有資料夾，正常結束時清除 |
+| 資料 | `%LOCALAPPDATA%\Fiji-MCP`。將要分析的影像放入 `input`，結果、歷史及方法放在 `output`。可在檔案總管網址列貼上這個路徑 |
+| 專用環境 | `%LOCALAPPDATA%\Fiji-MCP-Env`，含 Python 3.12、OpenJDK 21、Maven 3.9 與 `opt\Fiji.app` |
+| 套件管理 | 依 `CONDA_EXE`、常用安裝位置與 PATH 尋找 Conda。找不到時下載獨立的 [micromamba 2.10.0-0](https://github.com/mamba-org/micromamba-releases/releases/tag/2.10.0-0)，驗證固定的 SHA-256，再從 conda-forge 及 PyPI 安裝依賴 |
+| Fiji | 優先沿用專用副本。首次建立時，檢查使用者目錄、LocalAppData、Program Files 與固定磁碟根目錄下的常見 Fiji 路徑。找到就複製，略過內附 Java 和舊橋接 JAR。找不到時下載 [官方 portable no-Java ZIP](https://downloads.imagej.net/fiji/latest/) 並核對 SHA-256 |
+| 註冊 | 讀取 `CODEX_HOME`，未設定時採用 `%USERPROFILE%\.codex`。更新既有 `config.toml` 前先備份，只替換能與安裝紀錄精確核對的 `fiji-research` 區塊。若有同名手改設定就停止 |
+| 安全預設 | 使用已核對 SHA-256 的隨附橋接 JAR。新安裝關閉自訂腳本。驗收仍會在獨立測試程序執行隨附的合成測試巨集 |
 
-若 Miniconda 不在 `%USERPROFILE%\miniconda3`，請指定 `-CondaExe`。在解壓目錄的 PowerShell 執行以下命令，先檢視計畫或改用可信任的現有 Fiji 作為複製來源。
+### 進階選項
 
-```powershell
-.\Install-FijiMCP.cmd -Plan -RegisterCodex -SkipBuild
-.\Install-FijiMCP.cmd -RegisterCodex -SkipBuild -FijiSource 'D:\Fiji imagej\Fiji.app'
-```
-
-另一台電腦沒有 D 槽時，可以改用下列方式。程式來源、資料、環境與 Miniconda base 必須分開。
+以下是獨立範例。在解壓縮後的資料夾開啟 PowerShell，依需求選一行。第一次使用共用電腦時，建議先用 `-Plan` 查看偵測到的可執行檔及 Fiji 來源，確認可信任。如果有需要，改用 `-PrivateManager -DownloadFiji` 建立全新的環境和官方 Fiji 副本。
 
 ```powershell
-.\Install-FijiMCP.cmd -RegisterCodex -SkipBuild -InstallRoot "$env:LOCALAPPDATA\Fiji-Research" -CondaPrefix "$env:LOCALAPPDATA\Fiji-Research-Env" -CondaExe "$env:USERPROFILE\miniconda3\Scripts\conda.exe"
+# 預覽路徑、來源與註冊選項，不寫入檔案
+.\Install-FijiMCP.cmd -Plan
+# 選擇一個上層資料夾，在裡面建立 Fiji-MCP 和 Fiji-MCP-Env
+.\Install-FijiMCP.cmd -ChooseLocation
+# 使用指定的本機 Fiji 作為複製來源
+.\Install-FijiMCP.cmd -FijiSource 'E:\Apps\Fiji.app'
+# 指定兩個分離的本機目錄及 Conda
+.\Install-FijiMCP.cmd -InstallRoot 'E:\Fiji-MCP' -CondaPrefix 'E:\Fiji-MCP-Env' -CondaExe 'C:\Tools\miniforge3\Scripts\conda.exe'
+# 不依賴既有 Conda 或一般 Fiji
+.\Install-FijiMCP.cmd -PrivateManager -DownloadFiji
+# 僅驗收並產生 codex-fiji-mcp.toml，不變更 Codex 設定
+.\Install-FijiMCP.cmd -NoRegister
 ```
 
-- 明確傳入命令列參數時，加上 `-SkipBuild` 才會使用隨附 JAR。省略此參數會在專用環境用 Maven 從原始碼編譯，另需 Maven 站台連線。未指定 `-FijiSource` 時，下載 [Fiji portable no-Java](https://downloads.imagej.net/fiji/latest/) 並核對官方 SHA-256。來源目錄中既有的 Java 不會複製到新環境。
-- 雙擊安裝預設允許自訂腳本，執行仍須確認。若只使用內建流程，執行 `.\Install-FijiMCP.cmd -RegisterCodex -SkipBuild -DisableCustomScripts`。安裝驗收會在臨時測試程序中執行隨附的合成測試巨集。
-- 如已有不相關環境或不同內容的同名 Codex 項目，安裝器會停止或拒絕覆蓋。註冊使用 `CODEX_HOME` 或使用者的 `.codex`，若既有 `config.toml` 需要變更則先備份。已成功安裝後重跑會沿用專案配對和專用 Fiji，請先關閉該專案的工作階段。
-- 所有用戶端設定都應取自安裝產生的檔案。不要將機器的設定、密鑰或實驗資料推上 GitHub。
+環境資料夾最後一層名稱請勿包含空格或 `#`。上層路徑可含空格。資料、環境、安裝原始碼和 Conda base 必須分開。請使用一般本機目錄，避開網路磁碟、連結、重解析點及同步資料夾。`-FijiSource` 和 `-DownloadFiji` 只用於建立專用副本，既有完整副本會沿用。
+
+## 升級與移除
+
+**升級**　先結束正在使用這個 MCP 的工作階段，下載並解壓新版 ZIP，再雙擊 `Install-FijiMCP.cmd`。安裝器優先讀取 `%LOCALAPPDATA%\FijiResearchMCP\location.txt`，亦可辨識 LocalAppData 或舊版 `D:\Fiji-MCP` 內的 `.install-prefix`。若曾自訂其他位置，請用 `-InstallRoot` 指回原資料夾。升級保留先前的腳本政策。`-EnableCustomScripts` 或 `-DisableCustomScripts` 可明確切換。舊版命令列的 `-RegisterCodex` 和 `-SkipBuild` 仍可使用，兩者均已是預設行為。
+
+**重試**　下載中斷或驗收失敗時，先查看視窗裡第一則具體錯誤，修復後用原參數重跑。要重新檢查及安裝環境套件可執行 `.\Install-FijiMCP.cmd -Repair`。資料夾配對、來源雜湊或設定衝突請先查明原因，勿刪除研究資料、安裝標記或整份 Codex 設定。套件更新採原位置安裝，設定檔備份只涵蓋設定，請另外備份重要實驗資料。
+
+**移除**　先關閉專用工作階段，再雙擊 `Uninstall-FijiMCP.cmd`。也可先執行 `.\Uninstall-FijiMCP.cmd -Plan` 確認目標路徑。
+
+- 直接按 Enter 會取消。
+- 輸入 `UNREGISTER` 只移除符合安裝紀錄的 Codex 註冊，保留環境。
+- 輸入 `REMOVE` 會另外刪除已驗明歸屬的專用環境及其中的 Fiji 副本。缺少成對識別標記的舊版環境只開放解除註冊。請勿將個人檔案放在專用環境。
+- 上述移除方式保留資料目錄、`input`、`output`、快取、安裝紀錄備份及使用者原本的 Fiji。
 
 ## 操作範例
 
@@ -97,6 +116,8 @@
 
 ### 新增其他分析
 
+執行自訂腳本前，請先審閱程式碼與風險，並用 `-EnableCustomScripts` 啟用。內建 Western blot 流程不需要開啟此選項。
+
 例如要分析螢光影像，先在代表性影像上驗證背景扣除、物件分割、校正尺度及品質條件，再建立新方法。`validate_method` 檢查基本欄位，不保證語法、安全性或科學正確性。`create_method` 建立第 1 版，`version_method` 需提供前一版號與變更理由。以下為可在測試影像上檢查匯入和回傳的 IJM 範例。
 
 ```javascript
@@ -117,22 +138,28 @@ return d2s(meanValue, 6);
 
 ## 驗收與維護
 
-`tests/acceptance_research.py` 會產生合成影像、透過真的 MCP stdio 啟動專用 Fiji，檢查驗證失敗、越界、雙圖預覽、ROI、方法版本、自訂腳本開關、兩筆 WB 工作與重跑、輸出格式、原檔與既有成果不變、連接埠關閉和清理。預期三道比值為 0.5、1、1.5，fold 為 1、2、3。另一筆故意用零訊號內參，應抑制該道比值。
+安裝器在註冊前執行 `tests/acceptance_research.py`，以合成 8 位元影像檢查驗證、ROI、兩筆工作、重跑、品質控制、原圖完整性及工作階段清理。`scripts/configure_codex.py` 再使用實際要註冊的啟動命令呼叫 `fiji_status` 和 `list_methods`，檢查連接埠與暫存資料夾已釋放。成功寫入後重新讀取設定核對。
 
-Windows 本機驗收涵蓋 8 位元、16 位元以及 WhiteIsZero 16 位元合成 TIFF。已在 Windows 暫存測試環境以 Fiji 2.16.0 / ImageJ 1.54p、JDK 8、Python 3.13 的 MCP 與 Python 3.12 的數值運算通過合成驗收。這是離線分開驗證的組合。新安裝的單一 Python 3.12 / OpenJDK 21 環境會在安裝當下重新跑驗收。尚未以真實研究樣本完成方法學驗證。
+**Java 關閉修正**　部分 Windows Conda 環境的 `Library\bin\java.exe` 會另外啟動 JVM。只等候外層程序結束，可能留下仍在監聽的橋接器及鎖住的 `flatlaf*.dll`。安裝器及 Python 啟動器會找到含 `bin\server\jvm.dll` 的實際 JDK，優先使用 `Library\lib\jvm\bin\java.exe`。舊的 `FIJI_MCP_JAVA_HOME` 指向 `Library` 時也會解析到該 JDK。關閉時只處理這個工作階段啟動的 JVM，遇到短暫的 Windows 檔案鎖會有限度重試，持續失敗仍會報錯。請勿一次終止電腦上所有 Java 程序。
+
+本版在 Windows 隔離環境使用 Python 3.12、OpenJDK 21、Fiji 2.16.0 / ImageJ 1.54p 與隨附 JAR 驗證。合成 TIFF 涵蓋 `u8`、`u16`、`u16-white`，預期比值 0.5、1、1.5，fold 為 1、2、3。測試使用本機可用套件和 Fiji 副本。全新電腦首次從網路取得全部依賴及 Maven 線上建置仍待驗證。合成影像通過不代表真實研究樣本已完成方法學驗證。
+
+在解壓目錄執行下列指令可重跑本機測試。自訂或僅安裝未註冊的環境請把 `$root` 設為實際資料路徑。
 
 ```powershell
-# 在已安裝專用環境的電腦，於解壓的原始碼目錄執行
-$cfg = Get-Content 'D:\Fiji-MCP\install.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+$root = (Get-Content -LiteralPath "$env:LOCALAPPDATA\FijiResearchMCP\location.txt" -Raw -Encoding UTF8).Trim()
+$cfg = Get-Content -LiteralPath (Join-Path $root 'install.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $env:FIJI_HOME = $cfg.fiji_home
 $env:FIJI_MCP_JAVA_HOME = $cfg.java_home
-& $cfg.conda_exe run --no-capture-output --prefix $cfg.conda_prefix $cfg.python_exe -I -m unittest discover -s tests/unit
-& $cfg.conda_exe run --no-capture-output --prefix $cfg.conda_prefix $cfg.python_exe -I tests/acceptance_research.py
-# 額外驗證兩種 16 位元 TIFF
-& $cfg.conda_exe run --no-capture-output --prefix $cfg.conda_prefix $cfg.python_exe -I tests/acceptance_research.py --fixture u16
-& $cfg.conda_exe run --no-capture-output --prefix $cfg.conda_prefix $cfg.python_exe -I tests/acceptance_research.py --fixture u16-white
+& $cfg.python_exe -I -B -X utf8 -m unittest discover -s tests/unit
+foreach ($fixture in 'u8','u16','u16-white') {
+    & $cfg.python_exe -I -B -X utf8 tests/acceptance_research.py --fixture $fixture
+    if ($LASTEXITCODE) { throw "Acceptance failed ($fixture)" }
+}
 ```
 
-Java 原始碼在 `fiji-plugin`，握手測試在 `BridgeHandshakeSmoke.java`。隨附 JAR 使用 Java 8 編譯本分支程式，沿用上游 JAR 已重新封裝的 Java-WebSocket 依賴。使用 Maven 重新建置會產生自己的 JAR。測試在本機執行，無需 GitHub Actions。
+要從 `fiji-plugin` 的 Java 原始碼重建橋接器，使用 `.\Install-FijiMCP.cmd -Build`，另需連線至 Maven 及 SciJava 套件站。日常安裝採用隨附 JAR。測試在本機執行。若版本或 Java 關閉異常，請保留第一則錯誤和 `Direct JVM` 那一行，分享前遮去個人路徑及敏感資料。若工具未出現，先確認已在同一使用者的新工作階段載入正確的 Codex 設定。
 
-**故障排除**　若工具清單空白，先確認註冊訊息、用戶端支援本機 stdio 且已重新載入。若 `fiji_status` 失敗，確認在有桌面的 Windows 工作階段，專用 Fiji 的 plugins 中只有一個研究版橋接 JAR。若下載或雜湊檢查失敗，檢查網路並從可信來源重試。若 WB 結果失敗，先看工作目錄 manifest 與比對檔，勿直接引用尚未通過的 CSV。
+## 專案來源
+
+本專案衍生自 [SteffenPL/fiji-mcp](https://github.com/SteffenPL/fiji-mcp)，沿用 [MIT 授權](LICENSE)。舊版的固定連接埠、手動 Start Bridge 與 `--save-trace` 不適用。先前的上游文件、範例與開發紀錄集中於 [archive/upstream](https://github.com/PeetaW/fiji-mcp/tree/main/archive/upstream)，現行應用程式只使用 `src`、`fiji-plugin`、`scripts` 及 `tests` 內的對應檔案。
