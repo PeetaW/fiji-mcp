@@ -119,7 +119,7 @@ return d2s(meanValue, 6);
 
 `tests/acceptance_research.py` 會產生合成影像、透過真的 MCP stdio 啟動專用 Fiji，檢查驗證失敗、越界、雙圖預覽、ROI、方法版本、自訂腳本開關、兩筆 WB 工作與重跑、輸出格式、原檔與既有成果不變、連接埠關閉和清理。預期三道比值為 0.5、1、1.5，fold 為 1、2、3。另一筆故意用零訊號內參，應抑制該道比值。
 
-已在 Windows 暫存測試環境以 Fiji 2.16.0 / ImageJ 1.54p、JDK 8、Python 3.13 的 MCP 與 Python 3.12 的數值運算通過合成驗收。這是離線分開驗證的組合。新安裝的單一 Python 3.12 / OpenJDK 21 環境會在安裝當下重新跑驗收。尚未以真實研究樣本完成方法學驗證。
+Windows 本機驗收涵蓋 8 位元、16 位元以及 WhiteIsZero 16 位元合成 TIFF。已在 Windows 暫存測試環境以 Fiji 2.16.0 / ImageJ 1.54p、JDK 8、Python 3.13 的 MCP 與 Python 3.12 的數值運算通過合成驗收。這是離線分開驗證的組合。新安裝的單一 Python 3.12 / OpenJDK 21 環境會在安裝當下重新跑驗收。尚未以真實研究樣本完成方法學驗證。
 
 ```powershell
 # 在已安裝專用環境的電腦，於解壓的原始碼目錄執行
@@ -128,6 +128,9 @@ $env:FIJI_HOME = $cfg.fiji_home
 $env:FIJI_MCP_JAVA_HOME = $cfg.java_home
 & $cfg.conda_exe run --no-capture-output --prefix $cfg.conda_prefix $cfg.python_exe -I -m unittest discover -s tests/unit
 & $cfg.conda_exe run --no-capture-output --prefix $cfg.conda_prefix $cfg.python_exe -I tests/acceptance_research.py
+# 額外驗證兩種 16 位元 TIFF
+& $cfg.conda_exe run --no-capture-output --prefix $cfg.conda_prefix $cfg.python_exe -I tests/acceptance_research.py --fixture u16
+& $cfg.conda_exe run --no-capture-output --prefix $cfg.conda_prefix $cfg.python_exe -I tests/acceptance_research.py --fixture u16-white
 ```
 
 Java 原始碼在 `fiji-plugin`，握手測試在 `BridgeHandshakeSmoke.java`。隨附 JAR 使用 Java 8 編譯本分支程式，沿用上游 JAR 已重新封裝的 Java-WebSocket 依賴。使用 Maven 重新建置會產生自己的 JAR。測試在本機執行，無需 GitHub Actions。

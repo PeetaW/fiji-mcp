@@ -3,6 +3,7 @@
 No existing input or results are used. Requires the project's normal dependencies.
 The expected integrated densities are computed here without the analysis code.
 """
+import argparse
 import asyncio
 import csv
 import json
@@ -27,7 +28,7 @@ def check(condition, message):
         raise AssertionError(message)
 
 
-def blot(levels):
+def blot(levels, fixture):
     """Baseline, little-endian, uncompressed, one-strip unsigned grayscale TIFF."""
     width, height = 192, 128
     pixels = bytearray([200]) * (width * height)
@@ -36,8 +37,13 @@ def blot(levels):
             start = y * width + 20 + i * 64
             pixels[start:start + 24] = bytes([level]) * 24
 
-    tags = [(256, 4, width), (257, 4, height), (258, 3, 8), (259, 3, 1),
-            (262, 3, 1), (273, 4, 0), (277, 3, 1), (278, 4, height),
+    depth = 8 if fixture == "u8" else 16
+    photometric = 0 if fixture == "u16-white" else 1
+    if depth == 16:
+        # Put the samples far outside 8-bit range without changing expected net values.
+        pixels = b"".join(struct.pack("<H", 32000 + value) for value in pixels)
+    tags = [(256, 4, width), (257, 4, height), (258, 3, depth), (259, 3, 1),
+            (262, 3, photometric), (273, 4, 0), (277, 3, 1), (278, 4, height),
             (279, 4, len(pixels)), (282, 5, 0), (283, 5, 0), (296, 3, 1)]
     resolution = 8 + 2 + 12 * len(tags) + 4
     offsets = {273: resolution + 16, 282: resolution, 283: resolution + 8}
@@ -120,7 +126,7 @@ return d2s(a-b,0)+"|"+fijiMcpOutput+"|"+fijiMcpParameters;
     return batch["batch_id"]
 
 
-async def exercise(session, root):
+async def exercise(session, root, fixture):
     await session.initialize()
     names = {tool.name for tool in (await session.list_tools()).tools}
     expected = set("""
@@ -171,7 +177,8 @@ async def exercise(session, root):
     print("Checked scope, pair, PNG, ROI and method history", flush=True)
 
     images = {"image_id": first, "control_image_id": second}
-    params = {"polarity": "dark", "control_polarity": "dark"}
+    polarity = "bright" if fixture == "u16-white" else "dark"
+    params = {"polarity": polarity, "control_polarity": polarity}
     suggested = await invoke(session, "prepare_wb", **images, parameters={**params, "lane_count": 3})
     check(suggested["approval_required"] and len(suggested["candidates"]) == 3, "WB proposal")
     for artifact in ("target_overlay", "control_overlay"):
@@ -236,13 +243,17 @@ def verify_batch(batch, output):
 
 
 async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixture", choices=("u8", "u16", "u16-white"), default="u8")
+    fixture = parser.parse_args().fixture
+    print(f"Testing synthetic TIFF fixture: {fixture}", flush=True)
     with tempfile.TemporaryDirectory(prefix="wb-") as base:
         root = Path(base).resolve()
         for name in ("input", "output", "tmp"):
             (root / name).mkdir()
-        originals = {root / "input/target.tif": blot((160, 100, 50)),
-                     root / "input/control.tif": blot((120, 100, 100)),
-                     root / "outside.tif": blot((1, 2, 3)),
+        originals = {root / "input/target.tif": blot((160, 100, 50), fixture),
+                     root / "input/control.tif": blot((120, 100, 100), fixture),
+                     root / "outside.tif": blot((1, 2, 3), fixture),
                      root / "output/results.csv": b"existing result"}
         for path, data in originals.items():
             path.write_bytes(data)
@@ -257,7 +268,7 @@ async def main():
         server = StdioServerParameters(command=sys.executable, args=["-m", "fiji_mcp.research"], env=env)
         async with stdio_client(server) as (read, write):
             async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=120)) as session:
-                port, custom_id = await exercise(session, root)
+                port, custom_id = await exercise(session, root, fixture)
                 check(any((root / ".session-scratch").glob("session-*")), "Session workspace not observed")
         with socket.socket() as probe:
             probe.settimeout(2)
