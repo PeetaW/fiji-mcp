@@ -240,7 +240,9 @@ if ($PrivateManager -or !$CondaExe) {
 $sourcePom = Join-Path $PSScriptRoot 'fiji-plugin\pom.xml'
 $registrationHelper = Join-Path $PSScriptRoot 'scripts\configure_codex.py'
 $acceptance = Join-Path $PSScriptRoot 'tests\acceptance_research.py'
-foreach ($required in @($sourcePom, $registrationHelper, $acceptance, (Join-Path $PSScriptRoot 'pyproject.toml'))) {
+$engineSetup = Join-Path $PSScriptRoot 'scripts\ensure_javascript.py'
+foreach ($required in @($sourcePom, $registrationHelper, $acceptance, $engineSetup,
+        (Join-Path $PSScriptRoot 'scripts\CheckJavaScript.java'), (Join-Path $PSScriptRoot 'pyproject.toml'))) {
     if (!(Test-Path -LiteralPath $required -PathType Leaf)) { throw "Extract the complete ZIP. Missing $required" }
 }
 $fijiHome = Join-Path $CondaPrefix 'opt\Fiji.app'
@@ -262,6 +264,7 @@ Write-Host "Package manager: $CondaExe"
 if (Test-FijiDistribution $fijiHome) { Write-Host "Reuse dedicated Fiji: $fijiHome" }
 elseif ($FijiSource) { Write-Host "Copy local Fiji: $FijiSource" }
 else { Write-Host 'Download Fiji from downloads.imagej.net and check SHA-256.' }
+Write-Host 'Check the dedicated Fiji JavaScript engine. Fetch SHA-256-pinned Nashorn from Maven Central if missing.'
 Write-Host "Register: $(!$NoRegister) | Custom scripts: $([bool]$EnableCustomScripts) | Maven build: $([bool]$Build)"
 if ($Plan) { Write-Host 'Plan only. No changes made.'; return }
 Assert-InactiveFiji $InstallRoot $CondaPrefix
@@ -457,6 +460,7 @@ try {
             '--cache-dir',$pipCache,'install','--no-user','--no-build-isolation','--index-url','https://pypi.org/simple',$buildStage) 'Python package installation'
     } else { Write-Host 'Installed package matches this release.' }
     Invoke-Checked $python @('-I','-m','pip','--isolated','--disable-pip-version-check','check') 'Package consistency'
+    Invoke-Checked $python @('-I','-B','-X','utf8',$engineSetup) 'Fiji JavaScript engine check'
     Write-Host '[3/4] Testing synthetic Western blots, replay, shutdown and cleanup.'
     Invoke-Checked $python @('-I','-B','-X','utf8',$acceptance) 'Fiji Research acceptance test'
 

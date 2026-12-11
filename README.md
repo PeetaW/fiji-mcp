@@ -42,6 +42,7 @@ The installer verifies the server with a separate stdio client. The two calls ab
 | Environment | `%LOCALAPPDATA%\Fiji-MCP-Env` with Python 3.12, OpenJDK 21 and `opt\Fiji.app` |
 | Manager | Setup looks for Conda, then falls back to a private, checksum-verified micromamba executable. Packages come from conda-forge and PyPI. |
 | Fiji | Reuse the dedicated copy, copy a detected local distribution without its Java or old bridge, or download the [official portable ZIP](https://downloads.imagej.net/fiji/latest/) and verify its SHA-256. |
+| JavaScript | Setup tests the dedicated Fiji classpath. If the engine is missing, it fetches [OpenJDK Nashorn 15.7](https://central.sonatype.com/artifact/org.openjdk.nashorn/nashorn-core/15.7) from Maven Central and checks the pinned SHA-256 before loading it. This does not enable custom MCP scripts. |
 | Codex | `config.toml` under `CODEX_HOME` or `%USERPROFILE%\.codex`. Existing settings are backed up before replacement. |
 | Runtime | The dedicated `python.exe` runs `-I -B -X utf8 -m fiji_mcp.research` over stdio. No activation, fixed port or manually started bridge is needed. |
 
@@ -133,6 +134,7 @@ Methods live under `output/workflows/methods`. Selected actions and script param
 | Connection closes during initialization | Keep the first server error. Check the Python executable, installed package, and existing input and output directories. An isolated `server/discover` validation message can be followed by successful initialization. Check whether tool discovery and both calls actually succeed. |
 | `session_storage: "temp"` | The host refused the normal scratch location. Ensure the host supplies a writable local `TEMP`, `TMP` or `TMPDIR`. Persistent outputs stay in the configured data directory. |
 | `output_writable: false` | Grant the MCP process write access to the intended output directory or select an appropriate writable installation location. Avoid broad drive permissions. A bridge connection can succeed while writes fail. |
+| `JavaScript engine not found` or `Cannot create plugin` for `JavaScriptScriptLanguage` | Close dedicated sessions and rerun the current installer against the same environment. A working engine is reused. Setup stops on a checksum mismatch or a broken provider. Check the dedicated copy’s `jars` directory and ASM dependencies before retrying. The normal `[fiji-mcp] WebSocket listening` line can still open the Log window. |
 | Java remains active or a DLL is locked | Close the dedicated session. Check the printed direct JVM path for `bin\server\jvm.dll`. Do not kill unrelated Java processes. |
 | A hand-edited registration conflicts | Compare the saved block and the generated snippet. Keep unrelated settings and backups. The installer refuses to overwrite an unrecognized entry. |
 

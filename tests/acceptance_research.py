@@ -126,6 +126,17 @@ return d2s(a-b,0)+"|"+fijiMcpOutput+"|"+fijiMcpParameters;
     return batch["batch_id"]
 
 
+async def check_javascript_logs(session, root):
+    # The plugin error goes to JVM stderr. ImageJ's Log window is a separate channel.
+    logs = list((root / ".session-scratch").glob("session-*/fiji-startup.log"))
+    check(len(logs) == 1, "Expected one dedicated Fiji startup log")
+    lines = (await invoke(session, "fiji_logs", count=200))["lines"]
+    messages = logs[0].read_text(encoding="utf-8", errors="replace") + "\n" + "\n".join(lines)
+    for error in ("cannot create plugin: org.scijava.plugins.scripting.javascript.javascriptscriptlanguage",
+                  "javascript engine not found", "could not find javascript engine"):
+        check(error not in messages.lower(), "Fiji JavaScript engine unavailable. Re-run the Windows installer.")
+
+
 async def exercise(session, root, fixture):
     await session.initialize()
     names = {tool.name for tool in (await session.list_tools()).tools}
@@ -145,6 +156,7 @@ async def exercise(session, root, fixture):
     check(status.get("session_storage") == "data", "Unexpected session storage")
     check(status.get("output_writable") is True, "Output write probe failed")
     check(status["protocol_version"] == "research-1", "Wrong bridge")
+    await check_javascript_logs(session, root)
     for headers in ({}, {"Authorization": "Bearer " + "A" * 43}):
         try:
             async with connect(f"ws://127.0.0.1:{status['port']}/", additional_headers=headers,
@@ -214,6 +226,7 @@ async def exercise(session, root, fixture):
     check(verify_batch(repeated, root / "output") == baseline, "Replay changed results")
     check(verify_batch(original, root / "output") == baseline, "Original results mutated")
     print("Checked two jobs and replay, ratios 0.5/1/1.5, folds 1/2/3, zero-control QC", flush=True)
+    await check_javascript_logs(session, root)
     return status["port"], custom_id
 
 
