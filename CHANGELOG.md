@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 — JavaScript support for dedicated Fiji on JDK 21
 
 - Windows setup now checks the JavaScript engine in the dedicated Fiji copy on installation and upgrade. If needed, it verifies and tests OpenJDK Nashorn 15.7 before installing it. The live Western blot test checks both startup diagnostics and the ImageJ Log for missing-engine errors.
+- Setup reuses working engines and preserves the existing custom-script policy. Interrupted downloads and checksum failures leave the original installation untouched by the engine helper.
 
 ## 0.3.1 — Windows installation and Codex startup
 

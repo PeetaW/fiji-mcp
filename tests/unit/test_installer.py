@@ -139,6 +139,8 @@ class WindowsPlanTests(unittest.TestCase):
 
     def test_private_download_plan_is_read_only(self):
         text = self.run_plan("-PrivateManager", "-DownloadFiji")
+        version = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        self.assertIn(f"Fiji Research MCP {version} |".encode(), text)
         self.assertIn(b"micromamba.exe", text)
         self.assertIn(b"Register: True | Custom scripts: False", text)
         self.assertIn(b"Download Fiji", text)

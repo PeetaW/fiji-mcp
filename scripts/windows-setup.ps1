@@ -147,7 +147,7 @@ function Test-InstalledPackage {
         $dest = Join-Path $installed $item.FullName.Substring($pkg.Length + 1)
         if (![IO.File]::Exists($dest) -or (Get-Sha256 $item.FullName) -ne (Get-Sha256 $dest)) { return $false }
     }
-    return [IO.File]::Exists((Join-Path $Prefix 'Lib\site-packages\fiji_mcp-0.3.1.dist-info\METADATA'))
+    return [IO.File]::Exists((Join-Path $Prefix 'Lib\site-packages\fiji_mcp-0.3.2.dist-info\METADATA'))
 }
 
 function Test-SameInstall {

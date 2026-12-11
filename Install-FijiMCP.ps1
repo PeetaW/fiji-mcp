@@ -257,7 +257,7 @@ if ($FijiSource) {
     if (!(Test-FijiDistribution $FijiSource)) { throw "FijiSource must contain jars and plugins: $FijiSource." }
 }
 
-Write-Host 'Fiji Research MCP 0.3.1 | Windows x64'
+Write-Host 'Fiji Research MCP 0.3.2 | Windows x64'
 Write-Host "Data: $InstallRoot"
 Write-Host "Environment: $CondaPrefix"
 Write-Host "Package manager: $CondaExe"
@@ -473,7 +473,7 @@ try {
         conda_exe = $CondaExe
         allow_custom_scripts = [bool]$EnableCustomScripts
         private_manager = [bool]$PrivateManager
-        version = '0.3.1'
+        version = '0.3.2'
         direct_stdio = $true
         tool_timeout_sec = 180
     }

@@ -1,6 +1,6 @@
-# Fiji Research MCP
+# Fiji Research MCP 0.3.2
 
-[Download for Windows x64](https://github.com/PeetaW/fiji-mcp/archive/refs/heads/main.zip) · [繁體中文原版說明（0.3.0）](README.zh-TW.md) · [Changelog and test results](CHANGELOG.md) · [MIT license](LICENSE)
+[Download for Windows x64](https://github.com/PeetaW/fiji-mcp/archive/refs/tags/v0.3.2.zip) · [繁體中文說明](README.zh-TW.md) · [Changelog and test results](CHANGELOG.md) · [MIT license](LICENSE)
 
 Use a local MCP client such as Codex to open copies of your images in Fiji, review regions of interest (ROIs), and quantify Western blot bands against a loading control. You can inspect both overlays before approving a batch and replay the analysis from saved inputs, ROIs, and method versions.
 
@@ -106,7 +106,7 @@ Under `output/workflows/batches/<batch_id>/`, keep the manifest, snapshots, hash
 
 ## Tool reference
 
-Version **0.3.1** exposes **29 tools**. The built-in analysis method is **Western blot target / loading control, v1**. Call `list_methods` to see the methods available on your machine, including any you have added.
+Version **0.3.2** exposes **29 tools**. The built-in analysis method is **Western blot target / loading control, v1**. Call `list_methods` to see the methods available on your machine, including any you have added.
 
 | Purpose | Tools |
 | --- | --- |

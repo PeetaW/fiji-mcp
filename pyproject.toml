@@ -1,6 +1,6 @@
 [project]
 name = "fiji-mcp"
-version = "0.3.1"
+version = "0.3.2"
 description = "Session-scoped Fiji research MCP with paired Western blot workflows"
 requires-python = ">=3.11"
 dependencies = [
